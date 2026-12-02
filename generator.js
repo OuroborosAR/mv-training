@@ -37,13 +37,15 @@ const TRAINING_METHODS = {
   nucleo: {
     name: "Series en el Nucleo (Carga Estable)",
     desc: "Mantiene peso y repeticiones estables en todas las series de trabajo.",
-    getDefaults: (phase) => ({
+    getDefaults: (phase, level = genConfig.level) => ({
       "1": { reps: "12-15", rpe: "60%", rest: "60s" },
       "2": { reps: "10-12", rpe: "70%", rest: "75s" },
-      "3": { reps: "8-10",  rpe: "75%", rest: "90s" },
+      "3": level === "iniciado"
+        ? { reps: "8-12", rpe: "70%", rest: "90s" }
+        : { reps: "8-10", rpe: "75%", rest: "90s" },
       "4": { reps: "4-5",   rpe: "85%", rest: "3m" },
       "5": { reps: "4-5",   rpe: "45% Vel", rest: "2.5m" }
-    }[phase] || { reps: "8-10", rpe: "75%", rest: "90s" }),
+    }[phase] || { reps: "8-10", rpe: "72%", rest: "90s" }),
     formatRepsForSlot: (sets, phase, defaultReps) => defaultReps
   },
   superserie_pha: {
@@ -90,8 +92,8 @@ const TRAINING_METHODS = {
     name: "Sistema Escalonado / Escalera (Milo)",
     desc: "Acumula volumen de calidad en escalones progresivos manteniendo velocidad limpia.",
     getDefaults: (phase) => phase === "4"
-      ? { reps: "Esc 1-2-3", rpe: "82%", rest: "2.5m" }
-      : { reps: "Esc 2-3-5", rpe: "72%", rest: "90s" },
+      ? { reps: "Esc 1-2-3", rpe: "82%", rest: "45s/2.5m" }
+      : { reps: "Esc 2-3-5", rpe: "72%", rest: "30s/2m" },
     formatRepsForSlot: (sets, phase, defaultReps) => defaultReps
   },
   oleaje: {
@@ -142,10 +144,10 @@ const SPLIT_BLUEPRINTS = {
     splitLabel: "Split por Patrones 5 Dias",
     isFullBody: false,
     days: [
-      { region: "upper", focus: "Dia 1 — Torso A: Empuje H Base + Traccion H Base + Accesorio Empuje", slots: [{ pattern: "EMPUJE_H", preferredTiers: ["BASE"] }, { pattern: "TRACCION_H", preferredTiers: ["BASE"] }, { pattern: "EMPUJE_H", preferredTiers: ["BASE", "UNILATERAL", "ANALITICO"] }] },
-      { region: "lower", focus: "Dia 2 — Pierna A (Rodilla): Sentadilla Base + Bisagra + Unilateral", slots: [{ pattern: "RODILLA", preferredTiers: ["BASE"] }, { pattern: "CADERA", preferredTiers: ["BASE", "UNILATERAL"] }, { pattern: "RODILLA", preferredTiers: ["UNILATERAL", "INTEGRADO"] }] },
-      { region: "upper", focus: "Dia 3 — Torso B: Traccion V Base + Empuje V Base + Traccion H", slots: [{ pattern: "TRACCION_V", preferredTiers: ["BASE"] }, { pattern: "EMPUJE_V", preferredTiers: ["BASE"] }, { pattern: "TRACCION_H", preferredTiers: ["UNILATERAL", "BASE", "ANALITICO"] }] },
-      { region: "lower", focus: "Dia 4 — Pierna B (Cadera): Peso Muerto Base + Rodilla Unilateral + Posterior", slots: [{ pattern: "CADERA", preferredTiers: ["BASE"] }, { pattern: "RODILLA", preferredTiers: ["UNILATERAL", "BASE"] }, { pattern: "CADERA", preferredTiers: ["UNILATERAL", "BASE", "ANALITICO"] }] },
+      { region: "upper", focus: "Dia 1 — Torso A: Empuje H Base + Traccion H Base + Accesorio Empuje + Traccion", slots: [{ pattern: "EMPUJE_H", preferredTiers: ["BASE"] }, { pattern: "TRACCION_H", preferredTiers: ["BASE"] }, { pattern: "EMPUJE_H", preferredTiers: ["UNILATERAL", "ANALITICO", "BASE"] }, { pattern: "TRACCION_H", preferredTiers: ["UNILATERAL", "ANALITICO"] }] },
+      { region: "lower", focus: "Dia 2 — Pierna A (Rodilla): Sentadilla Base + Bisagra + Unilateral + Analitico", slots: [{ pattern: "RODILLA", preferredTiers: ["BASE"] }, { pattern: "CADERA", preferredTiers: ["BASE", "UNILATERAL"] }, { pattern: "RODILLA", preferredTiers: ["UNILATERAL", "INTEGRADO"] }, { pattern: "RODILLA", preferredTiers: ["ANALITICO", "UNILATERAL"] }] },
+      { region: "upper", focus: "Dia 3 — Torso B: Traccion V Base + Empuje V Base + Traccion H + Accesorio Empuje", slots: [{ pattern: "TRACCION_V", preferredTiers: ["BASE"] }, { pattern: "EMPUJE_V", preferredTiers: ["BASE"] }, { pattern: "TRACCION_H", preferredTiers: ["UNILATERAL", "ANALITICO", "BASE"] }, { pattern: "EMPUJE_V", preferredTiers: ["UNILATERAL", "ANALITICO"] }] },
+      { region: "lower", focus: "Dia 4 — Pierna B (Cadera): Peso Muerto Base + Rodilla Unilateral + Posterior + Analitico", slots: [{ pattern: "CADERA", preferredTiers: ["BASE"] }, { pattern: "RODILLA", preferredTiers: ["UNILATERAL", "INTEGRADO"] }, { pattern: "CADERA", preferredTiers: ["UNILATERAL", "ANALITICO"] }, { pattern: "CADERA", preferredTiers: ["ANALITICO", "UNILATERAL"] }] },
       { region: "full",  focus: "Dia 5 — Full Body Integrado: Equilibrio de Patrones", slots: [{ pattern: "RODILLA", preferredTiers: ["BASE", "INTEGRADO", "UNILATERAL"] }, { pattern: "CADERA", preferredTiers: ["BASE", "INTEGRADO", "UNILATERAL"] }, { pattern: "EMPUJE_V", preferredTiers: ["BASE", "UNILATERAL"] }, { pattern: "TRACCION_V", preferredTiers: ["BASE", "UNILATERAL"] }] }
     ]
   }
@@ -445,8 +447,8 @@ function prescribeRowForExercise(ex, block, slotIdx, sets, phase, methodKey, slo
   const isPrimary = role === "primary" || role === "strength";
 
   if (block === "warm") {
-    if (n.isSMR) return { reps: "30-45s", rpe: "SMR", rest: "0s" };
-    if (n.isStretch) return { reps: n.isUnilateral ? "30s c/l" : "30-45s", rpe: "Movil.", rest: "0s" };
+    if (n.isSMR) return { reps: "30-45s", rpe: "SMR", rest: "-" };
+    if (n.isStretch) return { reps: n.isUnilateral ? "30s c/l" : "30-45s", rpe: "Movil.", rest: "-" };
     if (n.isCardioAct) return { reps: "30-40s", rpe: "Activ.", rest: "20s" };
     if (n.isIsometric) return { reps: n.isUnilateral ? "20s c/l" : "25-30s", rpe: "Activ.", rest: "20s" };
     return { reps: n.isUnilateral ? "6-8 c/l" : "8-10", rpe: "Dinám.", rest: "20s" };
@@ -454,9 +456,9 @@ function prescribeRowForExercise(ex, block, slotIdx, sets, phase, methodKey, slo
 
   if (block === "cool") {
     if (/caminat|cinta|bici|elíptic|eliptic|trote|cardio/i.test(ex.name || "")) {
-      return { reps: "5-10 min", rpe: "Suave", rest: "0s" };
+      return { reps: "5-10 min", rpe: "Suave", rest: "-" };
     }
-    return { reps: n.isUnilateral ? "30-45s c/l" : "45-60s", rpe: "Suave", rest: "0s" };
+    return { reps: n.isUnilateral ? "30-45s c/l" : "45-60s", rpe: "Suave", rest: "-" };
   }
 
   if (block === "core") {
@@ -471,7 +473,8 @@ function prescribeRowForExercise(ex, block, slotIdx, sets, phase, methodKey, slo
   }
 
   if (ex.pattern === "TRANSPORTE") {
-    return { reps: n.isUnilateral ? "20m c/l" : "25-30m", rpe: "RPE 8", rest: "60s" };
+    const carryRpe = genConfig.level === "iniciado" ? "RPE 7" : "RPE 8";
+    return { reps: n.isUnilateral ? "20m c/l" : "25-30m", rpe: carryRpe, rest: "60s" };
   }
 
   if (n.isTGU) return { reps: "2-3 c/l", rpe: "RPE 8", rest: "90s" };
@@ -533,25 +536,27 @@ function prescribeRowForExercise(ex, block, slotIdx, sets, phase, methodKey, slo
   return { reps: appendPerSide(secReps, n.isUnilateral), rpe: secRpe, rest: secRest };
 }
 
-function buildSpecificWarmupRow(primaryRow, warmSets, dayRegion, weekUsedWarm, dayUsedKeys, categories) {
-  if (primaryRow && primaryRow.name) {
-    const n = analyzeExerciseNature(primaryRow);
-    if (!n.isBodyweight && !n.isExplosivePower) {
-      const shortName = String(primaryRow.name).replace(/\([^)]*\)/g, "").trim();
-      const loadCue = n.isBarbell ? "barra sola / liviano" : "carga baja";
-      return {
-        order: "2",
-        name: `Aprox. ${shortName} (${loadCue})`,
-        pattern: "MOVILIDAD",
-        sets: warmSets,
-        reps: "8-10",
-        rpe: "Aprox.",
-        rest: "45s",
-        w1: "", w2: "", w3: "", w4: ""
-      };
-    }
+function buildSpecificWarmupRow(primaryRow, warmSets, dayRegion, weekUsedWarm, dayUsedKeys, categories, fallbackRow = null) {
+  const targetRow = (primaryRow && primaryRow.name && !analyzeExerciseNature(primaryRow).isBodyweight && !analyzeExerciseNature(primaryRow).isExplosivePower)
+    ? primaryRow
+    : (fallbackRow && fallbackRow.name && !analyzeExerciseNature(fallbackRow).isBodyweight && !analyzeExerciseNature(fallbackRow).isExplosivePower ? fallbackRow : null);
+
+  if (targetRow) {
+    const n = analyzeExerciseNature(targetRow);
+    const shortName = String(targetRow.name).replace(/\([^)]*\)/g, "").trim();
+    const loadCue = n.isBarbell ? "barra sola / liviano" : "carga baja";
+    return {
+      order: "2",
+      name: `Aprox. ${shortName} (${loadCue})`,
+      pattern: "MOVILIDAD",
+      sets: warmSets,
+      reps: "8-10",
+      rpe: "Aprox.",
+      rest: "45s",
+      w1: "", w2: "", w3: "", w4: ""
+    };
   }
-  const warmEx2 = pickSmartExercise({ block: "warm", pattern: "MOVILIDAD", categories, level: genConfig.level, dayRegion, excludeSMR: true }, weekUsedWarm, dayUsedKeys);
+  const warmEx2 = pickSmartExercise({ block: "warm", pattern: "MOVILIDAD", categories, level: genConfig.level, dayRegion, excludeSMR: true, primaryPattern: primaryRow?.pattern || "" }, weekUsedWarm, dayUsedKeys);
   const rxW2 = prescribeRowForExercise(warmEx2, "warm", 1, warmSets, genConfig.phase, genConfig.method);
   return { order: "2", name: warmEx2.name, pattern: "MOVILIDAD", sets: warmSets, reps: rxW2.reps, rpe: rxW2.rpe, rest: rxW2.rest, w1: "", w2: "", w3: "", w4: "" };
 }
@@ -560,16 +565,18 @@ function getSetsForMainSlot(slotIdx, dayIdx = 0) {
   const days = genConfig.daysCount;
   if (genConfig.phase === "5") {
     const isFirstPair = slotIdx < 2;
+    if (genConfig.mainSetsScheme === "3_2") return isFirstPair ? 3 : 2;
     if (genConfig.mainSetsScheme === "3_all") return 3;
     if (genConfig.mainSetsScheme === "4_all") return (days === 5 && dayIdx === 4) ? 3 : 4;
     if (genConfig.mainSetsScheme === "5_4") return isFirstPair ? 5 : 4;
     return isFirstPair ? 4 : 3;
   }
 
+  if (genConfig.mainSetsScheme === "3_2") return slotIdx <= 1 ? 3 : 2;
   if (genConfig.mainSetsScheme === "3_all") return 3;
   if (genConfig.mainSetsScheme === "4_all") return (days === 5 && dayIdx === 4) ? 3 : 4;
   if (genConfig.mainSetsScheme === "5_4") {
-    if (days >= 4) return (slotIdx === 0 && (days === 4 || dayIdx < 4)) ? 4 : 3;
+    if (days >= 4) return slotIdx <= 1 ? 4 : 3;
     return slotIdx <= 1 ? 5 : 4;
   }
   if (days === 2) return 4;
@@ -596,7 +603,7 @@ function shouldAddTransportOnDay(dIdx) {
 
 function syncGenPrescriptionFromPhaseAndMethod() {
   ensureValidMethodForPhase();
-  const def = (TRAINING_METHODS[genConfig.method] || TRAINING_METHODS.nucleo).getDefaults(genConfig.phase);
+  const def = (TRAINING_METHODS[genConfig.method] || TRAINING_METHODS.nucleo).getDefaults(genConfig.phase, genConfig.level);
   genConfig.customReps = def.reps;
   genConfig.customRpe = def.rpe;
   genConfig.customRest = def.rest;
@@ -604,12 +611,25 @@ function syncGenPrescriptionFromPhaseAndMethod() {
 
 function onGenLevelChange(newLevel) {
   genConfig.level = newLevel;
-  if (genConfig.daysCount >= 4) {
-    genConfig.mainSetsScheme = newLevel === "iniciado" ? "3_all" : "4_3";
+  if (newLevel === "iniciado") {
+    genConfig.mainSetsScheme = "3_2";
+    genConfig.includePlio = false;
+    if (["oleaje", "trepada_rechazo", "contraste"].includes(genConfig.method)) genConfig.method = "nucleo";
+  } else if (newLevel === "intermedio") {
+    genConfig.mainSetsScheme = "4_3";
+    genConfig.includePlio = true;
   } else {
-    genConfig.mainSetsScheme = newLevel === "iniciado" ? "3_all" : (newLevel === "avanzado" ? "4_all" : "4_3");
+    genConfig.mainSetsScheme = "4_all";
+    genConfig.includePlio = true;
   }
   genConfig.warmCoreSetsScheme = (newLevel === "avanzado" && genConfig.daysCount <= 2) ? "2_3" : "2_2";
+
+  if (appState?.meta?.baseRM?.preset !== "custom" && typeof applyStrengthPreset === "function") {
+    const mappedPreset = newLevel === "iniciado" ? "inicial_b" : newLevel;
+    applyStrengthPreset(mappedPreset);
+  }
+
+  syncGenPrescriptionFromPhaseAndMethod();
   renderGeneratorUI();
 }
 
@@ -763,6 +783,7 @@ function renderGeneratorUI() {
           <div class="form-group">
             <label>Series Bloque Principal</label>
             <select class="input-full" onchange="genConfig.mainSetsScheme=this.value; renderGeneratorUI();">
+              <option value="3_2" ${genConfig.mainSetsScheme === "3_2" ? "selected" : ""}>Iniciado 3/2 (6-10 ser/sem)</option>
               <option value="3_all" ${genConfig.mainSetsScheme === "3_all" ? "selected" : ""}>3 Series en todos (3x)</option>
               <option value="4_3" ${genConfig.mainSetsScheme === "4_3" ? "selected" : ""}>Equilibrado 4/3 (Recomendado)</option>
               <option value="4_all" ${genConfig.mainSetsScheme === "4_all" ? "selected" : ""}>4 Series en todos (4x)</option>
@@ -799,6 +820,9 @@ function renderGeneratorUI() {
 
       <div class="gen-method-info">
         <div><strong style="color:var(--text-main);">${escapeHtml(methodObj.name)}:</strong> ${escapeHtml(methodObj.desc)}</div>
+        ${(genConfig.level === "iniciado" && (genConfig.phase === "4" || genConfig.phase === "5"))
+          ? `<div style="margin-top:6px; color:var(--series-yellow); font-weight:600;">Aviso metodologico: En nivel Iniciado la bibliografia (NASM / Milo) prioriza Fases 1 a 3 antes de cargas maximas o potencia.</div>`
+          : ""}
       </div>
 
       <div class="form-group">
@@ -849,7 +873,18 @@ function renderGeneratorUI() {
   `;
 }
 
-function getSmartCandidates({ block, pattern, preferredTiers, categories, level, phase = null, slotRole = null, slotIdx = 0, dayRegion = "full", excludeSMR = false }) {
+function isHeavyAxialHinge(ex) {
+  const n = String(ex?.name || "").toLowerCase();
+  return /peso muerto convencional|deadlift|peso muerto sumo|peso muerto rumano|\brdl\b|buenos d[ií]as|good morning/i.test(n)
+    && !/1 pierna|una pierna|unipodal/i.test(n);
+}
+
+function isPrimaryBigLift(ex) {
+  const n = String(ex?.name || "").toLowerCase();
+  return /sentadilla trasera|back squat|peso muerto convencional|deadlift|peso muerto sumo/i.test(n);
+}
+
+function getSmartCandidates({ block, pattern, preferredTiers, categories, level, phase = null, slotRole = null, slotIdx = 0, dayRegion = "full", excludeSMR = false, avoidHeavyHinge = false, primaryPattern = "" }) {
   const allExercises = getLibraryPool();
   let pool = [];
 
@@ -886,6 +921,22 @@ function getSmartCandidates({ block, pattern, preferredTiers, categories, level,
     if (gymReady.length > 0) pool = gymReady;
   }
 
+  if (block === "str" && pool.length > 1) {
+    if (avoidHeavyHinge) {
+      const lowAxial = pool.filter(ex => !isHeavyAxialHinge(ex));
+      if (lowAxial.length > 0) pool = lowAxial;
+    }
+    if (slotRole === "secondary" || slotRole === "stab") {
+      const nonBig = pool.filter(ex => !isPrimaryBigLift(ex));
+      if (nonBig.length > 0) pool = nonBig;
+    }
+  }
+
+  if (block === "core" && pattern === "CORE" && pool.length > 1 && (phase === "4" || phase === "5" || dayRegion === "upper")) {
+    const noTgu = pool.filter(ex => !analyzeExerciseNature(ex).isTGU);
+    if (noTgu.length > 0) pool = noTgu;
+  }
+
   if (pattern === "PLIOMETRIA" && pool.length > 1) {
     let purePlio = pool.filter(ex => !analyzeExerciseNature(ex).isCardioAct);
     if (block === "core" && phase && phase !== "5") {
@@ -902,10 +953,16 @@ function getSmartCandidates({ block, pattern, preferredTiers, categories, level,
       const nonSmr = pool.filter(ex => !analyzeExerciseNature(ex).isSMR);
       if (nonSmr.length > 0) pool = nonSmr;
     }
+    const globalMob = pool.filter(ex => !/movilidad\s+(mu[ñn]eca|codo)/i.test(ex.name));
+    if (globalMob.length > 0) pool = globalMob;
   }
 
-  if ((block === "warm" || pattern === "PLIOMETRIA") && dayRegion !== "full" && pool.length > 1) {
-    const regScored = pool.map(ex => ({ ex, s: scoreRegionMatch(ex, block, dayRegion) }));
+  const effectiveRegion = dayRegion !== "full"
+    ? dayRegion
+    : (["RODILLA", "CADERA"].includes(primaryPattern) ? "lower" : (["EMPUJE_H", "EMPUJE_V", "TRACCION_H", "TRACCION_V"].includes(primaryPattern) ? "upper" : "full"));
+
+  if ((block === "warm" || pattern === "PLIOMETRIA") && effectiveRegion !== "full" && pool.length > 1) {
+    const regScored = pool.map(ex => ({ ex, s: scoreRegionMatch(ex, block, effectiveRegion) }));
     const maxS = Math.max(...regScored.map(r => r.s));
     let bestReg = regScored.filter(r => r.s >= Math.max(0, maxS - 1)).map(r => r.ex);
     if (bestReg.length < 2) bestReg = regScored.filter(r => r.s >= 0).map(r => r.ex);
@@ -913,18 +970,11 @@ function getSmartCandidates({ block, pattern, preferredTiers, categories, level,
   }
 
   if (level === "iniciado" && pool.length > 1) {
-    const safe = pool.filter(ex => !/pistol|muscle-up|handstand|snatch|arrancada|bottom-up|bent press|anyhow|zercher|good morning|buenos dias|buenos días|turkish|levantada turca/i.test(ex.name));
+    const safe = pool.filter(ex => !/pistol|muscle-up|handstand|snatch|arrancada|clean|cargada|bottom-up|bent press|anyhow|zercher|good morning|buenos d[ií]as|turkish|levantada turca|windmill|\bhop\b|bound|unipodal.*salto|ab roll|rueda abdominal|colgado/i.test(ex.name));
     if (safe.length > 0) pool = safe;
   } else if ((level === "intermedio" || level === "avanzado") && pool.length > 1) {
     const nonReg = pool.filter(ex => !analyzeExerciseNature(ex).isBeginnerRegression);
     if (nonReg.length > 0) pool = nonReg;
-  }
-
-  if (block === "str" && phase && pool.length > 1) {
-    const scored = pool.map(ex => ({ ex, score: scoreExerciseForPhase(ex, phase, slotRole, slotIdx, pattern) }));
-    const maxScore = Math.max(...scored.map(s => s.score));
-    const phaseBest = scored.filter(s => s.score >= maxScore - 2 && (maxScore > 0 ? s.score > 0 : true)).map(s => s.ex);
-    if (phaseBest.length > 0) pool = phaseBest;
   }
 
   const effectiveTiers = (preferredTiers && (phase === "4" || phase === "2"))
@@ -934,8 +984,18 @@ function getSmartCandidates({ block, pattern, preferredTiers, categories, level,
   if (effectiveTiers?.length > 0 && pool.length > 1 && !(phase === "5" && slotRole === "power")) {
     for (const tierTarget of effectiveTiers) {
       const matchingTier = pool.filter(ex => (typeof getExerciseMeta === "function" ? getExerciseMeta(ex).tier : "BASE") === tierTarget);
-      if (matchingTier.length > 0) return matchingTier;
+      if (matchingTier.length > 0) {
+        pool = matchingTier;
+        break;
+      }
     }
+  }
+
+  if (block === "str" && phase && pool.length > 1) {
+    const scored = pool.map(ex => ({ ex, score: scoreExerciseForPhase(ex, phase, slotRole, slotIdx, pattern) }));
+    const maxScore = Math.max(...scored.map(s => s.score));
+    const phaseBest = scored.filter(s => s.score >= maxScore - 2 && (maxScore > 0 ? s.score > 0 : true)).map(s => s.ex);
+    if (phaseBest.length > 0) pool = phaseBest;
   }
 
   return pool;
@@ -1034,8 +1094,16 @@ async function generateAutomaticRoutine(autoSaveToCloud) {
     const addTransportToday = shouldAddTransportOnDay(dIdx);
     const { warmSets, coreSets, coreCount } = getSetsForWarmAndCore(addTransportToday);
 
+    let dayHasHeavyHinge = false;
+    let methodAppliedToday = false;
+    const isSpecialMethod = ["trepada_rechazo", "piramide_trunca", "piramidal_inverso", "oleaje", "escalera"].includes(genConfig.method);
+
     const strRows = dayPlan.slots.map((slot, sIdx) => {
-      const slotRole = slot.role || getSlotRoleForPhase(genConfig.phase, sIdx, genConfig.daysCount, dIdx);
+      let slotRole = slot.role || getSlotRoleForPhase(genConfig.phase, sIdx, genConfig.daysCount, dIdx);
+      if (isSpecialMethod && !methodAppliedToday && sIdx === 1 && slotRole === "compound_sec") {
+        slotRole = "primary";
+      }
+
       let tiersForSlot = slot.preferredTiers;
       if (genConfig.phase === "5" && slotRole === "strength") tiersForSlot = ["BASE", "INTEGRADO"];
       else if (genConfig.phase === "4" && (slotRole === "primary" || slotRole === "compound_sec")) tiersForSlot = ["BASE", "INTEGRADO"];
@@ -1051,8 +1119,15 @@ async function generateAutomaticRoutine(autoSaveToCloud) {
         phase: genConfig.phase,
         slotRole,
         slotIdx: sIdx,
-        dayRegion
+        dayRegion,
+        avoidHeavyHinge: dayHasHeavyHinge
       }, weekUsedStr, dayUsedKeys);
+
+      if (isHeavyAxialHinge(ex)) dayHasHeavyHinge = true;
+      const exNat = analyzeExerciseNature(ex);
+      if (slotRole === "primary" && !exNat.isBodyweight && !exNat.isStabilityLimited) {
+        methodAppliedToday = true;
+      }
 
       const setsForThisRow = getSetsForMainSlot(sIdx, dIdx);
       const rx = prescribeRowForExercise(ex, "str", sIdx, setsForThisRow, genConfig.phase, genConfig.method, slotRole);
@@ -1075,13 +1150,14 @@ async function generateAutomaticRoutine(autoSaveToCloud) {
     });
 
     if (addTransportToday) {
+      const carrySets = genConfig.level === "iniciado" ? 2 : 3;
       const carryEx = pickSmartExercise({ block: "str", pattern: "TRANSPORTE", categories, level: genConfig.level }, weekUsedStr, dayUsedKeys);
-      const rxT = prescribeRowForExercise(carryEx, "str", strRows.length, 3, genConfig.phase, genConfig.method);
+      const rxT = prescribeRowForExercise(carryEx, "str", strRows.length, carrySets, genConfig.phase, genConfig.method);
       strRows.push({
         order: "D",
         name: carryEx.name,
         pattern: "TRANSPORTE",
-        sets: 3,
+        sets: carrySets,
         reps: rxT.reps,
         rpe: rxT.rpe,
         rest: rxT.rest,
@@ -1089,9 +1165,9 @@ async function generateAutomaticRoutine(autoSaveToCloud) {
       });
     }
 
-    const warmEx1 = pickSmartExercise({ block: "warm", pattern: "MOVILIDAD", categories, level: genConfig.level, dayRegion }, weekUsedWarm, dayUsedKeys);
+    const warmEx1 = pickSmartExercise({ block: "warm", pattern: "MOVILIDAD", categories, level: genConfig.level, dayRegion, primaryPattern: strRows[0]?.pattern || "" }, weekUsedWarm, dayUsedKeys);
     const rxW1 = prescribeRowForExercise(warmEx1, "warm", 0, warmSets, genConfig.phase, genConfig.method);
-    const warmRow2 = buildSpecificWarmupRow(strRows[0], warmSets, dayRegion, weekUsedWarm, dayUsedKeys, categories);
+    const warmRow2 = buildSpecificWarmupRow(strRows[0], warmSets, dayRegion, weekUsedWarm, dayUsedKeys, categories, strRows[1]);
     const warmRows = [
       { order: "1", name: warmEx1.name, pattern: "MOVILIDAD", sets: warmSets, reps: rxW1.reps, rpe: rxW1.rpe, rest: rxW1.rest, w1: "", w2: "", w3: "", w4: "" },
       warmRow2
@@ -1113,7 +1189,7 @@ async function generateAutomaticRoutine(autoSaveToCloud) {
       });
     }
 
-    const shouldAddPlio = genConfig.includePlio && genConfig.phase !== "5" && genConfig.phase !== "1" && (
+    const shouldAddPlio = genConfig.includePlio && genConfig.level !== "iniciado" && genConfig.phase !== "5" && genConfig.phase !== "1" && (
       genConfig.daysCount <= 3 || dayRegion === "lower" || (genConfig.phase !== "4" && dIdx === 0)
     );
     if (shouldAddPlio) {

@@ -1,7 +1,13 @@
+function getTodayISO() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
 let presencialState = {
-  activeTab: "grupos",
+  activeTab: "semana",
   selectedGroupId: "",
-  selectedMonth: new Date().toISOString().slice(0, 7)
+  selectedMonth: getTodayISO().slice(0, 7),
+  selectedWeekDate: getTodayISO()
 };
 
 const DIAS_SEMANA_NOMBRES = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
@@ -269,6 +275,7 @@ function calcularMetricasMes(yearMonth) {
 
 function renderPresencialesModule() {
   normalizarYDepurarRegistros();
+  injectPresencialWeeklyStyles();
   const container = getOrCreatePresencialesView();
   if (!container) return;
 
@@ -286,17 +293,19 @@ function renderPresencialesModule() {
         </div>
       </div>
       <div class="pres-nav-grid">
-        <button class="btn ${presencialState.activeTab === "grupos" ? "btn-primary" : ""}" onclick="switchPresencialTab('grupos')">1. Grupos y Horarios</button>
-        <button class="btn ${presencialState.activeTab === "asistencia" ? "btn-primary" : ""}" onclick="switchPresencialTab('asistencia')">2. Registro y Suspensiones</button>
-        <button class="btn ${presencialState.activeTab === "liquidacion" ? "btn-primary" : ""}" onclick="switchPresencialTab('liquidacion')">3. Cierre y WhatsApp</button>
-        <button class="btn ${presencialState.activeTab === "finanzas" ? "btn-primary" : ""}" onclick="switchPresencialTab('finanzas')">4. Visor de Finanzas</button>
+        <button class="btn ${presencialState.activeTab === "semana" ? "btn-primary" : ""}" onclick="switchPresencialTab('semana')">Agenda Semanal</button>
+        <button class="btn ${presencialState.activeTab === "grupos" ? "btn-primary" : ""}" onclick="switchPresencialTab('grupos')">Grupos y Horarios</button>
+        <button class="btn ${presencialState.activeTab === "asistencia" ? "btn-primary" : ""}" onclick="switchPresencialTab('asistencia')">Registro por Mes</button>
+        <button class="btn ${presencialState.activeTab === "liquidacion" ? "btn-primary" : ""}" onclick="switchPresencialTab('liquidacion')">Cierre y WhatsApp</button>
+        <button class="btn ${presencialState.activeTab === "finanzas" ? "btn-primary" : ""}" onclick="switchPresencialTab('finanzas')">Visor de Finanzas</button>
       </div>
     </div>
     <div id="presenciales-content-area"></div>
   `;
 
   const contentArea = document.getElementById("presenciales-content-area");
-  if (presencialState.activeTab === "grupos") renderGruposView(contentArea);
+  if (presencialState.activeTab === "semana") renderSemanaView(contentArea);
+  else if (presencialState.activeTab === "grupos") renderGruposView(contentArea);
   else if (presencialState.activeTab === "asistencia") renderAsistenciaView(contentArea);
   else if (presencialState.activeTab === "liquidacion") renderLiquidacionView(contentArea);
   else renderFinanzasView(contentArea);
@@ -946,4 +955,225 @@ function enviarResumenWhatsApp(groupId, yearMonth) {
       : `https://api.whatsapp.com/send?text=${encodeURIComponent(mensaje)}`,
     "_blank"
   );
+}
+
+// ============================================================================
+// AGENDA SEMANAL RÁPIDA (TODOS LOS GRUPOS - 1 TOQUE)
+// ============================================================================
+function injectPresencialWeeklyStyles() {
+  if (document.getElementById("pres-weekly-styles")) return;
+  const st = document.createElement("style");
+  st.id = "pres-weekly-styles";
+  st.textContent = `
+    .wk-nav-bar { display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+    .wk-day-card { border:1px solid var(--border); border-radius:8px; background:var(--bg-input); margin-bottom:10px; overflow:hidden; }
+    .wk-day-card.is-today { border-color:var(--accent); box-shadow:0 0 0 1px rgba(56,189,248,0.25); }
+    .wk-day-header { display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border-bottom:1px solid var(--border); font-size:0.82rem; font-weight:700; }
+    .wk-day-card.is-today .wk-day-header { background:rgba(56,189,248,0.12); color:var(--accent); }
+    .wk-class-row { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border-bottom:1px solid rgba(255,255,255,0.05); flex-wrap:wrap; }
+    .wk-class-row:last-child { border-bottom:none; }
+    .wk-class-row.is-susp { background:rgba(239,68,68,0.08); }
+    .wk-class-info { display:flex; flex-direction:column; gap:2px; min-width:150px; flex:1; }
+    .wk-class-actions { display:flex; gap:5px; flex-wrap:wrap; }
+    .wk-pill-btn { padding:6px 10px; border-radius:6px; border:1px solid var(--border); background:var(--bg-card); color:var(--text-muted); font-size:0.75rem; font-weight:700; cursor:pointer; }
+    .wk-pill-btn.active-dada { background:var(--series-green); color:#0b1220; border-color:var(--series-green); }
+    .wk-pill-btn.active-mitad { background:var(--series-yellow); color:#0b1220; border-color:var(--series-yellow); }
+    .wk-pill-btn.active-susp { background:var(--series-red); color:#ffffff; border-color:var(--series-red); }
+  `;
+  document.head.appendChild(st);
+}
+
+function getWeekDaysArray(refDateISO) {
+  const clean = normalizarFechaISO(refDateISO) || getTodayISO();
+  const [y, m, d] = clean.split("-").map(Number);
+  const base = new Date(y, m - 1, d);
+  const dow = base.getDay();
+  const diffToMon = dow === 0 ? -6 : 1 - dow;
+  const monday = new Date(y, m - 1, d + diffToMon);
+  const todayISO = getTodayISO();
+
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const cur = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    const iso = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
+    days.push({
+      dateISO: iso,
+      dayName: DIAS_SEMANA_NOMBRES[cur.getDay()],
+      shortDate: `${String(cur.getDate()).padStart(2, "0")}/${String(cur.getMonth() + 1).padStart(2, "0")}`,
+      isToday: iso === todayISO
+    });
+  }
+  return days;
+}
+
+function extractTimeMinutes(scheduleText) {
+  const m = String(scheduleText || "").match(/(\d{1,2})\s*[:.]\s*(\d{2})/);
+  if (!m) return 9999;
+  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+}
+
+function extractTimeLabel(scheduleText) {
+  const m = String(scheduleText || "").match(/(\d{1,2}\s*[:.]\s*\d{2})/);
+  return m ? m[1].replace(/\s+/g, "") + " hs" : "";
+}
+
+function shiftSelectedWeek(deltaDays) {
+  const clean = normalizarFechaISO(presencialState.selectedWeekDate) || getTodayISO();
+  const [y, m, d] = clean.split("-").map(Number);
+  const next = new Date(y, m - 1, d + deltaDays);
+  const nextISO = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-${String(next.getDate()).padStart(2, "0")}`;
+  presencialState.selectedWeekDate = nextISO;
+  presencialState.selectedMonth = nextISO.slice(0, 7);
+  renderPresencialesModule();
+}
+
+function jumpToCurrentWeek() {
+  const today = getTodayISO();
+  presencialState.selectedWeekDate = today;
+  presencialState.selectedMonth = today.slice(0, 7);
+  renderPresencialesModule();
+}
+
+function generarMesTodosLosGrupos() {
+  const days = getWeekDaysArray(presencialState.selectedWeekDate);
+  const monthsToGen = Array.from(new Set([days[0].dateISO.slice(0, 7), days[6].dateISO.slice(0, 7)]));
+  const activos = (appState.presencialesGrupos || []).filter(g => g.status !== "BAJA");
+  if (activos.length === 0) return alert("Primero cargá al menos un grupo activo.");
+
+  const beforeCount = (appState.presencialesRegistros || []).length;
+  monthsToGen.forEach(ym => {
+    activos.forEach(g => generarFechasMesAutomaticas(g.id, ym, true));
+  });
+  const added = (appState.presencialesRegistros || []).length - beforeCount;
+  renderPresencialesModule();
+  if (added === 0) alert("Todas las clases del mes ya estaban generadas.");
+}
+
+function setQuickClassStatus(recordId, targetStatus) {
+  const rec = (appState.presencialesRegistros || []).find(r => r.id === recordId);
+  if (!rec) return;
+
+  const group = (appState.presencialesGrupos || []).find(g => g.id === rec.groupId);
+  const valorBase = group ? (Number(group.price) || 25000) : 25000;
+
+  if (targetStatus === "SUSPENDIDA") {
+    const sugerido = (rec.reason && rec.reason !== "1 persona") ? rec.reason : "";
+    const motivo = prompt(`Motivo de suspensión (${group ? group.name : rec.groupName} - ${formatearFechaSinAnio(rec.date)}):`, sugerido);
+    if (motivo === null) return;
+    if (!motivo.trim()) return alert("Ingresá un motivo para suspender la clase.");
+    rec.status = "SUSPENDIDA";
+    rec.reason = motivo.trim();
+    rec.amount = 0;
+  } else if (targetStatus === "DADA_MITAD") {
+    rec.status = "DADA";
+    rec.amount = Math.round(valorBase / 2);
+    rec.reason = "1 persona";
+  } else {
+    rec.status = "DADA";
+    rec.amount = valorBase;
+    rec.reason = "";
+  }
+
+  rec.date = normalizarFechaISO(rec.date);
+  rec.time = obtenerDiaLimpioRegistro(rec, group ? group.scheduleText : "");
+  rec.updatedAt = new Date().toLocaleDateString();
+  saveToLocalStorage();
+  syncPresencialToSheet({ action: "savePresencialRecord", record: rec });
+  renderPresencialesModule();
+}
+
+function renderSemanaView(container) {
+  const grupos = appState.presencialesGrupos || [];
+  if (grupos.length === 0) {
+    container.innerHTML = `<div class="card" style="text-align:center; padding:20px;">Primero creá tus grupos en la pestaña "Grupos y Horarios".</div>`;
+    return;
+  }
+
+  const weekDays = getWeekDaysArray(presencialState.selectedWeekDate);
+  const startISO = weekDays[0].dateISO;
+  const endISO = weekDays[6].dateISO;
+  const gruposMap = new Map(grupos.map(g => [g.id, g]));
+
+  const regsSemana = (appState.presencialesRegistros || []).filter(r => {
+    const f = normalizarFechaISO(r.date);
+    return f >= startISO && f <= endISO;
+  });
+
+  const dadasSem = regsSemana.filter(r => r.status === "DADA").length;
+  const suspSem = regsSemana.filter(r => r.status === "SUSPENDIDA").length;
+
+  const dayCardsHtml = weekDays.map(day => {
+    const regsDia = regsSemana
+      .filter(r => normalizarFechaISO(r.date) === day.dateISO)
+      .sort((a, b) => {
+        const gA = gruposMap.get(a.groupId);
+        const gB = gruposMap.get(b.groupId);
+        return extractTimeMinutes(gA?.scheduleText) - extractTimeMinutes(gB?.scheduleText);
+      });
+
+    if (regsDia.length === 0 && !day.isToday) return "";
+
+    return `
+      <div class="wk-day-card ${day.isToday ? "is-today" : ""}">
+        <div class="wk-day-header">
+          <span>${day.dayName} ${day.shortDate} ${day.isToday ? "• HOY" : ""}</span>
+          <span style="font-size:0.74rem; color:var(--text-muted);">${regsDia.length} ${regsDia.length === 1 ? "clase" : "clases"}</span>
+        </div>
+        ${regsDia.length === 0
+          ? `<div style="padding:10px 12px; font-size:0.78rem; color:var(--text-muted);">Sin clases cargadas hoy.</div>`
+          : regsDia.map(reg => {
+              const g = gruposMap.get(reg.groupId);
+              const valorBase = g ? (Number(g.price) || 25000) : 25000;
+              const valorMitad = Math.round(valorBase / 2);
+              const montoActual = obtenerMontoRegistro(reg, valorBase);
+              const esMitad = reg.status === "DADA" && montoActual === valorMitad && valorBase !== valorMitad;
+              const esDadaFull = reg.status === "DADA" && !esMitad;
+              const esSusp = reg.status === "SUSPENDIDA";
+              const horaTxt = extractTimeLabel(g?.scheduleText);
+
+              return `
+                <div class="wk-class-row ${esSusp ? "is-susp" : ""}">
+                  <div class="wk-class-info">
+                    <div style="font-weight:700; font-size:0.86rem; color:var(--text-main);">
+                      ${escapeHtml(g ? g.name : reg.groupName)}
+                      ${horaTxt ? `<span style="font-size:0.74rem; color:var(--accent); font-weight:600; margin-left:4px;">${horaTxt}</span>` : ""}
+                    </div>
+                    <div style="font-size:0.74rem; color:${esSusp ? "var(--series-red)" : "var(--text-muted)"};">
+                      ${esSusp
+                        ? `Suspendida: ${escapeHtml(reg.reason || "Sin motivo")}`
+                        : `$${montoActual.toLocaleString("es-AR")}${reg.reason ? " • " + escapeHtml(reg.reason) : ""}`}
+                    </div>
+                  </div>
+                  <div class="wk-class-actions">
+                    <button type="button" class="wk-pill-btn ${esDadaFull ? "active-dada" : ""}" onclick="setQuickClassStatus('${reg.id}', 'DADA')">Dada</button>
+                    <button type="button" class="wk-pill-btn ${esMitad ? "active-mitad" : ""}" onclick="setQuickClassStatus('${reg.id}', 'DADA_MITAD')">Mitad</button>
+                    <button type="button" class="wk-pill-btn ${esSusp ? "active-susp" : ""}" onclick="setQuickClassStatus('${reg.id}', 'SUSPENDIDA')">Suspender</button>
+                  </div>
+                </div>`;
+            }).join("")}
+      </div>
+    `;
+  }).join("");
+
+  container.innerHTML = `
+    <div class="card">
+      <div class="wk-nav-bar">
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button class="btn" style="padding:6px 10px;" onclick="shiftSelectedWeek(-7)">◀ Ant.</button>
+          <button class="btn btn-primary" style="padding:6px 10px;" onclick="jumpToCurrentWeek()">Hoy</button>
+          <button class="btn" style="padding:6px 10px;" onclick="shiftSelectedWeek(7)">Sig. ▶</button>
+        </div>
+        <strong style="font-size:0.84rem; color:var(--accent);">Semana ${weekDays[0].shortDate} al ${weekDays[6].shortDate}</strong>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; font-size:0.77rem;">
+        <span style="color:var(--text-muted);">Semana: <strong style="color:var(--series-green);">${dadasSem} dadas</strong> • <strong style="color:var(--series-red);">${suspSem} susp.</strong></span>
+        <button class="btn btn-success" style="padding:5px 10px; font-size:0.74rem;" onclick="generarMesTodosLosGrupos()">+ Generar Mes (Todos)</button>
+      </div>
+
+      ${regsSemana.length === 0
+        ? `<div style="text-align:center; padding:18px 10px; color:var(--text-muted); font-size:0.82rem;">No hay clases generadas para esta semana.<br>Tocá <strong>+ Generar Mes (Todos)</strong> para cargar todos tus grupos automáticamente.</div>`
+        : dayCardsHtml}
+    </div>
+  `;
 }

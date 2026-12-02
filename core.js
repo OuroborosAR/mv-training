@@ -293,8 +293,8 @@ function estimateExercise1RM(row, customRM = null) {
   const hasLoadInName = /\b(lastre|lastrad\w*|chaleco|mancuerna\w*|macuerna\w*|dumbbell\w*|manc\.?|db|kettlebell\w*|kettlebelt\w*|kb|pesa rusa|disco\w*|polea\w*|cable\w*|máquina\w*|maquina\w*|machine|prensa|hack|péndulo|pendulo|smith|multipower|landmine|sandbag|corebag|bolsa|med ball|medicine ball|balón medicinal|balon medicinal|pelota medicinal)\b|\bbarra\b(?!\s*fija)/i.test(name);
   const hasExternalLoad = hasLoadInName || /\b(lastre|lastrad\w*|chaleco|mancuerna\w*|macuerna\w*|dumbbell\w*|manc\.?|db|kettlebell\w*|kettlebelt\w*|kb|pesa rusa|disco\w*|polea\w*|cable\w*|máquina\w*|maquina\w*|machine|prensa|hack|péndulo|pendulo|smith|multipower|landmine|sandbag|corebag|bolsa|clava|clavas|macebell|med ball|medicine ball|balón medicinal|balon medicinal|pelota medicinal)\b|\bbarra\b(?!\s*fija)/i.test(equip);
 
-  const isStrictlyBodyweightName = /pistol|sentadilla a 1 pierna|air squat|sentadilla libre|push-up|flexiones|lagartija|plancha|plank|bird-dog|dead bug|bicho muerto|curl-up|ab wheel|rueda abdominal|rollout|smr|foam|rodillo|gato-vaca|cat-cow|tube walking|estiramiento|respiraci|box jump|salto|jump|\bhop\b|bound|skip|handstand|sissy|remo invertido|australian|remo en puerta|puerta|mesa|fondos|dips|muscle-up|jumping jack|burpee|mountain climber|escalador|cinta|pasadas|km\/h|trote|correr|bici|banda elástica|banda elastica|en casa|espinal|superman/i.test(name);
-  const isBodyweightEquip = /peso corporal|pesto corporal|colchoneta|suelo|pared|trx|anilla|suspensi|barra fija|paralelas|mini band|superband|tiraband|banda elástica|banda elastica/i.test(fullText);
+  const isStrictlyBodyweightName = /pistol|sentadilla a 1 pierna|air squat|sentadilla libre|push-up|flexiones|lagartija|plancha|plank|bird-dog|dead bug|bicho muerto|curl-up|ab wheel|rueda abdominal|rollout|smr|foam|rodillo|gato-vaca|cat-cow|tube walking|estiramiento|respiraci|box jump|salto|jump|\bhop\b|bound|skip|handstand|sissy|remo invertido|australian|remo en puerta|puerta|mesa|fondos|dips|muscle-up|jumping jack|burpee|mountain climber|escalador|cinta|pasadas|km\/h|trote|correr|bici|\bbandas?\b|superband|tiraband|mini band|el[aá]stic|en casa|espinal|superman/i.test(name);
+  const isBodyweightEquip = /peso corporal|pesto corporal|colchoneta|suelo|pared|trx|anilla|suspensi|barra fija|paralelas|mini band|superband|tiraband|\bbandas?\b|el[aá]stic/i.test(fullText);
 
   if (isStrictlyBodyweightName && !hasLoadInName) return null;
   if (isBodyweightEquip && !hasExternalLoad) return null;
@@ -475,26 +475,75 @@ function inferTargetPctFromRow(row, bKey, phaseKey) {
   return phaseObj.pct;
 }
 
+function getSmartEquipStep(row, userStep) {
+  const step = parseFloat(userStep) || 1;
+  if (step !== 1) return step;
+  const full = `${row?.name || ""} ${findExerciseEquipmentText(row?.name)}`.toLowerCase();
+  if (/\bbarra\b(?!\s*fija)|ol[ií]mpica|hexagonal|trap bar/i.test(full)) return 2.5;
+  if (/mancuerna|macuerna|dumbbell|manc\.|\bdb\b|kettlebell|kettlebelt|\bkb\b|pesa rusa/i.test(full)) return 2;
+  return 1;
+}
+
 function applyBaseStrengthToRoutine(includeProgression = true, customRM = null) {
   if (!customRM) saveStrengthFieldsToMeta();
   const phaseKey = appState.meta.nasmPhase || "3";
-  const step = parseFloat(document.getElementById("rounding-select")?.value) || 1;
+  const userStep = parseFloat(document.getElementById("rounding-select")?.value) || 1;
 
   appState.days.forEach(d => {
     ["str", "core"].forEach(bKey => {
       (d.blocks[bKey] || []).forEach(r => {
         const est1RM = estimateExercise1RM(r, customRM);
+        const fullText = `${r.name || ""} ${findExerciseEquipmentText(r.name)}`.toLowerCase();
+
         if (!est1RM || est1RM <= 0) {
-          r.w1 = r.w2 = r.w3 = r.w4 = "";
+          if (bKey === "str" && r.pattern !== "MOVILIDAD" && !/^aprox\./i.test(r.name || "")) {
+            const label = /\bbandas?\b|superband|tiraband|mini band|el[aá]stic/i.test(fullText)
+              ? "Banda"
+              : (/dominada|pull-up|chin-up|push-up|flexion|fondo|dip|trx|anilla|suspensi|air squat|pistol|remo invertido|australian|peso corporal/i.test(fullText) ? "PC" : "");
+            r.w1 = r.w2 = r.w3 = r.w4 = label;
+          } else {
+            r.w1 = r.w2 = r.w3 = r.w4 = "";
+          }
           return;
         }
+
+        const eqStep = getSmartEquipStep(r, userStep);
+        const isMedBall = /med ball|medicine ball|bal[oó]n medicinal|pelota medicinal/i.test(fullText) && !/cable|polea/i.test(r.name || "");
+        const isLadder = /^esc\b/i.test(String(r.reps || "").trim());
+        const rangePct = String(r.rpe || "").match(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*%/);
+
+        if (rangePct && bKey === "str") {
+          const p1 = parseFloat(rangePct[1]) / 100;
+          const p2 = parseFloat(rangePct[2]) / 100;
+          const fmtRange = (mult) => {
+            const v1 = Math.max(eqStep, roundToGymStep(est1RM * p1 * mult, eqStep));
+            const v2 = Math.max(eqStep, roundToGymStep(est1RM * p2 * mult, eqStep));
+            return v1 === v2 ? String(v1) : `${v1}-${v2}`;
+          };
+          r.w1 = fmtRange(1);
+          if (includeProgression) {
+            r.w2 = fmtRange(1.025);
+            r.w3 = fmtRange(1.05);
+            r.w4 = fmtRange(1.075);
+          }
+          return;
+        }
+
         const targetIntensity = inferTargetPctFromRow(r, bKey, phaseKey);
-        const w1Val = Math.max(step, roundToGymStep(est1RM * targetIntensity, step));
+        const w1Val = Math.max(eqStep, roundToGymStep(est1RM * targetIntensity, eqStep));
         r.w1 = String(w1Val);
+
         if (includeProgression) {
-          r.w2 = String(roundToGymStep(w1Val * 1.025, step));
-          r.w3 = String(roundToGymStep(w1Val * 1.05, step));
-          r.w4 = String(roundToGymStep(w1Val * 1.075, step));
+          if (isMedBall) {
+            r.w2 = r.w3 = r.w4 = String(w1Val);
+          } else if (isLadder) {
+            r.w2 = r.w3 = String(w1Val);
+            r.w4 = String(roundToGymStep(w1Val * 1.05, eqStep));
+          } else {
+            r.w2 = String(roundToGymStep(w1Val * 1.025, eqStep));
+            r.w3 = String(roundToGymStep(w1Val * 1.05, eqStep));
+            r.w4 = String(roundToGymStep(w1Val * 1.075, eqStep));
+          }
         }
       });
     });
