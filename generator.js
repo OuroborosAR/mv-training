@@ -1072,9 +1072,10 @@ function rotateRowExercise(bKey, rIdx) {
   row.rest = rx.rest;
 
   if (typeof populateRowSuggestedWeights === "function") populateRowSuggestedWeights(row, bKey);
-  saveToLocalStorage();
+  saveToLocalStorage(true);
   renderBlocks();
   renderWeeklySeries();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 async function generateAutomaticRoutine(autoSaveToCloud) {
@@ -1217,6 +1218,7 @@ async function generateAutomaticRoutine(autoSaveToCloud) {
   });
 
   appState.activeDayIndex = 0;
+  appState.meta.activeRoutineId = "";
   appState.meta.splitType = blueprint.splitLabel;
   appState.meta.nasmPhase = genConfig.phase;
   appState.meta.clientGoal = `${methodObj.name.split("(")[0].trim()} - Nivel ${genConfig.level.toUpperCase()}`;

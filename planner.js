@@ -69,6 +69,7 @@ function addDay() {
   appState.days.push(createDefaultDay(appState.days.length + 1));
   appState.activeDayIndex = appState.days.length - 1;
   renderAll();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 function removeDay(idx) {
@@ -79,11 +80,13 @@ function removeDay(idx) {
     appState.activeDayIndex = Math.max(0, appState.days.length - 1);
   }
   renderAll();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 function saveDayFocus() {
   appState.days[appState.activeDayIndex].focus = document.getElementById("day-focus-input").value;
   saveToLocalStorage();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 function renderBlocks() {
@@ -157,6 +160,7 @@ function updateCell(bKey, rIdx, field, val) {
   }
   if (field === "sets" || field === "pattern") renderWeeklySeries();
   saveToLocalStorage();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 function onRowExerciseNameCommitted(bKey, rIdx) {
@@ -165,6 +169,7 @@ function onRowExerciseNameCommitted(bKey, rIdx) {
   if (row.name.trim() && !row.w1) populateRowSuggestedWeights(row, bKey);
   saveToLocalStorage();
   renderBlocks();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 function addRow(bKey, pat, name = "") {
@@ -205,11 +210,13 @@ function addRow(bKey, pat, name = "") {
   if (name) populateRowSuggestedWeights(newRow, bKey);
   list.push(newRow);
   renderAll();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 function deleteRow(bKey, rIdx) {
   appState.days[appState.activeDayIndex].blocks[bKey].splice(rIdx, 1);
   renderAll();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 function applyProgression(pct) {
@@ -224,6 +231,7 @@ function applyProgression(pct) {
     }
   })));
   renderAll();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 function buildPrintAllDaysView() {

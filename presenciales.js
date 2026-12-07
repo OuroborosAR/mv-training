@@ -16,51 +16,47 @@ const MESES_LARGOS = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Ju
 const PAGOS_STORAGE_KEY = "planificador_presenciales_pagos_v1";
 const NOTAS_WSP_STORAGE_KEY = "planificador_presenciales_notas_wsp_v1";
 
-let presencialSyncQueue = [];
-let isProcessingPresencialQueue = false;
+const presencialNoteTimers = {};
 
 function syncPresencialToSheet(payload) {
-  if (!appState.sheetUrl) return;
-  presencialSyncQueue.push(payload);
-  processPresencialSyncQueue();
+  if (typeof saveToLocalStorage === "function") saveToLocalStorage(true);
+  if (typeof enqueueCloudSync === "function") {
+    return enqueueCloudSync(payload);
+  }
+  return Promise.resolve(false);
 }
 
-async function processPresencialSyncQueue() {
-  if (isProcessingPresencialQueue) return;
-  isProcessingPresencialQueue = true;
-
-  let processedCount = 0;
-  let totalInBatch = presencialSyncQueue.length;
-
-  while (presencialSyncQueue.length > 0) {
-    const nextPayload = presencialSyncQueue.shift();
-    processedCount++;
-
-    const bodyPayload = Object.assign({}, nextPayload, {
-      pin: (typeof currentSession !== "undefined" && currentSession.coachPin) ? currentSession.coachPin : ""
-    });
-
-    try {
-      if (typeof setCloudStatus === "function") {
-        const progressText = totalInBatch > 1 ? ` (${processedCount}/${totalInBatch})` : "...";
-        setCloudStatus(`Guardando en Excel${progressText}`, "var(--accent)");
-      }
-      const res = await fetch(appState.sheetUrl, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify(bodyPayload)
-      });
-      const data = await res.json();
-      if (data.status === "ok" && presencialSyncQueue.length === 0 && typeof setCloudStatus === "function") {
-        setCloudStatus("Guardado en Excel", "var(--series-green)");
-      }
-    } catch (err) {
-      if (typeof setCloudStatus === "function") setCloudStatus("Guardado local", "var(--series-yellow)");
-    }
-    totalInBatch = processedCount + presencialSyncQueue.length;
+function scheduleSaveGroupMonthNote(groupId, yearMonth, textVal) {
+  const key = `${groupId}_${yearMonth}`;
+  clearTimeout(presencialNoteTimers[key]);
+  try {
+    const map = JSON.parse(localStorage.getItem(NOTAS_WSP_STORAGE_KEY) || "{}");
+    map[key] = String(textVal || "").trim();
+    localStorage.setItem(NOTAS_WSP_STORAGE_KEY, JSON.stringify(map));
+  } catch (e) {}
+  const group = (appState.presencialesGrupos || []).find(g => g.id === groupId);
+  if (group) {
+    if (!group.schedule || typeof group.schedule !== "object") group.schedule = {};
+    if (!group.schedule.monthNotes || typeof group.schedule.monthNotes !== "object") group.schedule.monthNotes = {};
+    group.schedule.monthNotes[yearMonth] = String(textVal || "").trim();
   }
+  if (typeof setCloudStatus === "function") setCloudStatus("Cambios pendientes...", "var(--series-yellow)");
+  presencialNoteTimers[key] = setTimeout(() => {
+    delete presencialNoteTimers[key];
+    saveGroupMonthNote(groupId, yearMonth, textVal);
+  }, 500);
+}
 
-  isProcessingPresencialQueue = false;
+function flushPendingPresencialNotes() {
+  Object.keys(presencialNoteTimers).forEach(key => {
+    clearTimeout(presencialNoteTimers[key]);
+    delete presencialNoteTimers[key];
+    const [groupId, yearMonth] = key.split("_");
+    if (groupId && yearMonth) {
+      const txt = getGroupMonthNote(groupId, yearMonth);
+      saveGroupMonthNote(groupId, yearMonth, txt);
+    }
+  });
 }
 
 function normalizarFechaISO(fechaRaw) {
@@ -309,6 +305,7 @@ function calcularMetricasMes(yearMonth) {
 }
 
 function renderPresencialesModule() {
+  const savedScrollY = window.scrollY;
   normalizarYDepurarRegistros();
   injectPresencialWeeklyStyles();
   const container = getOrCreatePresencialesView();
@@ -344,6 +341,10 @@ function renderPresencialesModule() {
   else if (presencialState.activeTab === "asistencia") renderAsistenciaView(contentArea);
   else if (presencialState.activeTab === "liquidacion") renderLiquidacionView(contentArea);
   else renderFinanzasView(contentArea);
+
+  if (savedScrollY > 0) {
+    requestAnimationFrame(() => window.scrollTo(0, savedScrollY));
+  }
 }
 
 function switchPresencialTab(tab) {
@@ -826,7 +827,7 @@ function renderLiquidacionView(container) {
 
           <div style="margin-top:8px;">
             <label style="display:block; font-size:0.72rem; color:var(--text-muted); margin-bottom:4px;">Nota para WhatsApp (${nombreMes} — opcional):</label>
-            <textarea rows="2" class="input-full" style="resize:vertical; font-size:0.78rem; padding:6px 8px;" placeholder="Ej: Alias para transferir, aviso de feriado, aclaración..." onchange="saveGroupMonthNote('${item.group.id}', '${currentMonth}', this.value)">${escapeHtml(getGroupMonthNote(item.group.id, currentMonth))}</textarea>
+            <textarea rows="2" class="input-full" style="resize:vertical; font-size:0.78rem; padding:6px 8px;" placeholder="Ej: Alias para transferir, aviso de feriado, aclaración..." oninput="scheduleSaveGroupMonthNote('${item.group.id}', '${currentMonth}', this.value)" onchange="saveGroupMonthNote('${item.group.id}', '${currentMonth}', this.value)">${escapeHtml(getGroupMonthNote(item.group.id, currentMonth))}</textarea>
           </div>
         </div>
       `).join("")}
@@ -968,6 +969,7 @@ function renderFinanzasView(container) {
 }
 
 function enviarResumenWhatsApp(groupId, yearMonth) {
+  flushPendingPresencialNotes();
   normalizarYDepurarRegistros();
   const group = (appState.presencialesGrupos || []).find(g => g.id === groupId);
   if (!group) return;

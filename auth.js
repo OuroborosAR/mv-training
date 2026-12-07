@@ -77,6 +77,7 @@ function saveCoachPhoneToMeta() {
   if (typeof composeMetadataTagsIntoNotes === "function") {
     composeMetadataTagsIntoNotes();
     saveToLocalStorage();
+    if (typeof scheduleAutoSaveClient === "function") scheduleAutoSaveClient();
     return;
   }
   const phoneInput = document.getElementById("client-phone");
@@ -103,9 +104,13 @@ async function loginAsCoach(pinOverride) {
     return;
   }
 
-  showAuthLoading("Verificando clave de entrenador en Google Sheets...");
+  showAuthLoading("Verificando clave y sincronizando cambios pendientes...");
 
   try {
+    if (typeof getPendingCloudSyncCount === "function" && getPendingCloudSyncCount() > 0 && typeof flushCloudSyncQueue === "function") {
+      await flushCloudSyncQueue(pinToUse);
+    }
+
     const res = await fetch(appState.sheetUrl, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -120,16 +125,20 @@ async function loginAsCoach(pinOverride) {
       return;
     }
 
-    appState.exercises = data.exercises || [];
-    appState.routines = data.routines || [];
-    appState.clients = data.clients || [];
-    appState.presencialesGrupos = data.presencialesGrupos || [];
-    appState.presencialesRegistros = data.presencialesRegistros || [];
+    const hasPending = typeof getPendingCloudSyncCount === "function" && getPendingCloudSyncCount() > 0;
+    if (!hasPending) {
+      appState.exercises = data.exercises || [];
+      appState.routines = data.routines || [];
+      appState.clients = data.clients || [];
+      appState.presencialesGrupos = data.presencialesGrupos || [];
+      appState.presencialesRegistros = data.presencialesRegistros || [];
+    }
 
     if (typeof normalizarYDepurarRegistros === "function") normalizarYDepurarRegistros();
 
     if (appState.days.length === 0 && appState.routines.length > 0) {
       appState.days = JSON.parse(JSON.stringify(appState.routines[0].days));
+      appState.meta.activeRoutineId = appState.routines[0].id;
     }
 
     if (pinInput) pinInput.value = "";
@@ -140,11 +149,18 @@ async function loginAsCoach(pinOverride) {
       clientPhone: ""
     };
     localStorage.setItem(SESSION_KEY, JSON.stringify(currentSession));
-    saveToLocalStorage();
-    populateDropdowns();
-    setCloudStatus("Guardado en Excel", "var(--series-green)");
+    saveToLocalStorage(true);
+    populateDropdowns(appState.meta.activeRoutineId || "");
+    setCloudStatus(hasPending ? `Guardado local (${getPendingCloudSyncCount()} pend.)` : "Todo guardado ✓", hasPending ? "var(--series-yellow)" : "var(--series-green)");
     applyRoleView();
   } catch (err) {
+    if (pinOverride && (appState.exercises?.length > 0 || appState.presencialesGrupos?.length > 0)) {
+      currentSession = { role: "coach", coachPin: pinToUse, clientName: "", clientPhone: "" };
+      populateDropdowns(appState.meta.activeRoutineId || "");
+      setCloudStatus("Modo Local (Sin red)", "var(--series-yellow)");
+      applyRoleView();
+      return;
+    }
     showLoginPrompt("Error de red al conectar con Google Sheets.");
     switchAuthTab("coach");
   }

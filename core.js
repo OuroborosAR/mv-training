@@ -74,6 +74,7 @@ let appState = {
   sheetUrl: URL_GOOGLE_SHEET_FIJA,
   meta: {
     clientId: "",
+    activeRoutineId: "",
     clientName: "",
     clientPhone: "",
     coachName: "",
@@ -249,6 +250,7 @@ function saveStrengthFieldsToMeta() {
   };
   composeMetadataTagsIntoNotes();
   saveToLocalStorage();
+  if (typeof scheduleAutoSaveClient === "function") scheduleAutoSaveClient();
 }
 
 function applyStrengthPreset(presetKey) {
@@ -550,6 +552,7 @@ function applyBaseStrengthToRoutine(includeProgression = true, customRM = null) 
   });
 
   renderAll();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 
@@ -589,6 +592,7 @@ function onPhaseSelectChange() {
   });
 
   applyBaseStrengthToRoutine(true);
+  if (typeof scheduleAutoSaveClient === "function") scheduleAutoSaveClient();
 }
 
 function buildMomentOptions(sel) {
@@ -607,8 +611,20 @@ function createDefaultDay(num) {
   return { title: `Dia ${num}`, focus: "", blocks: { warm: [], core: [], str: [], cool: [] } };
 }
 
-function saveToLocalStorage() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+let localStorageSaveTimer = null;
+
+function saveToLocalStorage(immediate = false) {
+  if (immediate) {
+    clearTimeout(localStorageSaveTimer);
+    localStorageSaveTimer = null;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(appState)); } catch (e) {}
+    return;
+  }
+  clearTimeout(localStorageSaveTimer);
+  localStorageSaveTimer = setTimeout(() => {
+    localStorageSaveTimer = null;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(appState)); } catch (e) {}
+  }, 150);
 }
 
 function loadFromLocalStorage() {
@@ -635,6 +651,8 @@ function saveMeta() {
   appState.meta.startDate = document.getElementById("start-date").value;
   appState.meta.clientNotes = document.getElementById("client-notes").value;
   saveToLocalStorage();
+  if (typeof scheduleAutoSaveClient === "function") scheduleAutoSaveClient();
+  if (typeof scheduleAutoSaveRoutine === "function") scheduleAutoSaveRoutine();
 }
 
 function syncMetaInputs() {

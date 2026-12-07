@@ -24,8 +24,249 @@ function saveSheetUrl() {
   }
 }
 
+// ============================================================================
+// MOTOR UNIFICADO DE AUTOGUARDADO Y COLA PERSISTENTE (SIN CHOQUES NI PÉRDIDAS)
+// ============================================================================
+const SYNC_QUEUE_STORAGE_KEY = "planificador_cloud_sync_queue_v1";
+let cloudSyncQueue = [];
+let cloudSyncInFlight = false;
+let cloudSyncRetryTimer = null;
+let cloudSyncFlushPromise = null;
+let autoSaveRoutineTimer = null;
+let autoSaveClientTimer = null;
+
+function loadCloudSyncQueue() {
+  try {
+    const raw = localStorage.getItem(SYNC_QUEUE_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    cloudSyncQueue = Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    cloudSyncQueue = [];
+  }
+  return cloudSyncQueue;
+}
+
+function persistCloudSyncQueue() {
+  try {
+    localStorage.setItem(SYNC_QUEUE_STORAGE_KEY, JSON.stringify(cloudSyncQueue));
+  } catch (e) {}
+}
+
+function getPendingCloudSyncCount() {
+  return cloudSyncQueue.length;
+}
+
+function deriveCloudSyncKey(payload) {
+  if (!payload || !payload.action) return "misc_" + Date.now();
+  const a = payload.action;
+  if (a === "savePresencialRecord" && payload.record?.id) return `pres_rec:${payload.record.id}`;
+  if (a === "deletePresencialRecord" && payload.id) return `pres_rec:${payload.id}`;
+  if (a === "savePresencialGroup" && payload.group?.id) return `pres_grp:${payload.group.id}`;
+  if (a === "deletePresencialGroup" && payload.id) return `pres_grp:${payload.id}`;
+  if (a === "saveRoutine" && payload.routine?.id) return `routine:${payload.routine.id}`;
+  if (a === "deleteRoutine" && payload.id) return `routine:${payload.id}`;
+  if (a === "saveClient" && payload.client?.id) return `client:${payload.client.id}`;
+  if (a === "deleteClient" && payload.id) return `client:${payload.id}`;
+  if (a === "addExercise" && payload.exercise?.id) return `exercise:${payload.exercise.id}`;
+  if (a === "deleteExercise" && payload.id) return `exercise:${payload.id}`;
+  return `${a}:${payload.id || Date.now()}`;
+}
+
+function enqueueCloudSync(payload, explicitKey = "") {
+  if (typeof saveToLocalStorage === "function") saveToLocalStorage(true);
+  if (!appState.sheetUrl || !payload || !payload.action) return Promise.resolve(false);
+
+  const key = explicitKey || deriveCloudSyncKey(payload);
+  const snapshot = JSON.parse(JSON.stringify(payload));
+
+  const startIdx = cloudSyncInFlight ? 1 : 0;
+  const existingIdx = cloudSyncQueue.findIndex((item, idx) => idx >= startIdx && item.key === key);
+  if (existingIdx !== -1) {
+    cloudSyncQueue[existingIdx].payload = snapshot;
+    cloudSyncQueue[existingIdx].ts = Date.now();
+  } else {
+    cloudSyncQueue.push({ key, payload: snapshot, ts: Date.now() });
+  }
+
+  persistCloudSyncQueue();
+  clearTimeout(cloudSyncRetryTimer);
+  return flushCloudSyncQueue();
+}
+
+async function flushCloudSyncQueue(pinOverride = "") {
+  if (!appState.sheetUrl) return false;
+  if (cloudSyncInFlight && cloudSyncFlushPromise) return cloudSyncFlushPromise;
+  if (cloudSyncQueue.length === 0) return true;
+
+  const pinToUse = String(pinOverride || (typeof currentSession !== "undefined" && currentSession.coachPin) || "").trim();
+  if (!pinToUse) return false;
+
+  cloudSyncInFlight = true;
+  clearTimeout(cloudSyncRetryTimer);
+
+  cloudSyncFlushPromise = (async () => {
+    let hadError = false;
+
+    while (cloudSyncQueue.length > 0) {
+      const currentItem = cloudSyncQueue[0];
+      const remaining = cloudSyncQueue.length;
+      setCloudStatus(remaining > 1 ? `Guardando (${remaining})...` : "Guardando...", "var(--accent)");
+
+      try {
+        const res = await fetch(appState.sheetUrl, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(Object.assign({}, currentItem.payload, { pin: pinToUse }))
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+
+        if (data && data.status === "ok") {
+          cloudSyncQueue.shift();
+          persistCloudSyncQueue();
+        } else {
+          hadError = true;
+          setCloudStatus("Error al guardar (reintento)", "var(--series-red)");
+          break;
+        }
+      } catch (err) {
+        hadError = true;
+        setCloudStatus(`Guardado local (${cloudSyncQueue.length} pend.)`, "var(--series-yellow)");
+        break;
+      }
+    }
+
+    cloudSyncInFlight = false;
+    cloudSyncFlushPromise = null;
+
+    if (cloudSyncQueue.length === 0) {
+      setCloudStatus("Todo guardado ✓", "var(--series-green)");
+      return true;
+    }
+
+    if (hadError) {
+      clearTimeout(cloudSyncRetryTimer);
+      cloudSyncRetryTimer = setTimeout(() => {
+        if (navigator.onLine !== false) flushCloudSyncQueue();
+      }, 5000);
+    }
+    return false;
+  })();
+
+  return cloudSyncFlushPromise;
+}
+
+function commitActiveRoutineAutoSave() {
+  clearTimeout(autoSaveRoutineTimer);
+  autoSaveRoutineTimer = null;
+
+  const activeId = appState?.meta?.activeRoutineId;
+  if (!activeId || !Array.isArray(appState.routines)) return;
+  const target = appState.routines.find(r => r.id === activeId);
+  if (!target) return;
+
+  if (typeof composeMetadataTagsIntoNotes === "function") composeMetadataTagsIntoNotes();
+  target.clientName = appState.meta.clientName || target.clientName || "";
+  target.split = appState.meta.splitType || target.split;
+  target.phase = appState.meta.nasmPhase || target.phase || "3";
+  target.goal = appState.meta.clientGoal || "";
+  target.notes = appState.meta.clientNotes || "";
+  target.updatedAt = new Date().toLocaleDateString();
+  target.days = JSON.parse(JSON.stringify(appState.days || []));
+
+  enqueueCloudSync({ action: "saveRoutine", routine: target }, `routine:${target.id}`);
+}
+
+function scheduleAutoSaveRoutine(immediate = false) {
+  if (typeof saveToLocalStorage === "function") saveToLocalStorage(immediate);
+  const activeId = appState?.meta?.activeRoutineId;
+  if (!activeId || !(appState.routines || []).some(r => r.id === activeId)) return;
+
+  if (immediate) {
+    commitActiveRoutineAutoSave();
+    return;
+  }
+
+  clearTimeout(autoSaveRoutineTimer);
+  setCloudStatus("Cambios pendientes...", "var(--series-yellow)");
+  autoSaveRoutineTimer = setTimeout(commitActiveRoutineAutoSave, 900);
+}
+
+function commitActiveClientAutoSave() {
+  clearTimeout(autoSaveClientTimer);
+  autoSaveClientTimer = null;
+
+  const clientId = appState?.meta?.clientId;
+  if (!clientId || !Array.isArray(appState.clients)) return;
+  const target = appState.clients.find(c => c.id === clientId);
+  if (!target) return;
+
+  const cleanName = String(appState.meta.clientName || "").trim();
+  if (!cleanName) return;
+
+  if (typeof composeMetadataTagsIntoNotes === "function") composeMetadataTagsIntoNotes();
+  target.name = cleanName;
+  target.coachName = appState.meta.coachName || "";
+  target.goal = appState.meta.clientGoal || "";
+  target.split = appState.meta.splitType || "Full Body 3 Dias";
+  target.phase = appState.meta.nasmPhase || "3";
+  target.notes = appState.meta.clientNotes || "";
+  target.updatedAt = new Date().toLocaleDateString();
+
+  enqueueCloudSync({ action: "saveClient", client: target }, `client:${target.id}`);
+}
+
+function scheduleAutoSaveClient(immediate = false) {
+  if (typeof saveToLocalStorage === "function") saveToLocalStorage(immediate);
+  const clientId = appState?.meta?.clientId;
+  if (!clientId || !(appState.clients || []).some(c => c.id === clientId)) return;
+
+  if (immediate) {
+    commitActiveClientAutoSave();
+    return;
+  }
+
+  clearTimeout(autoSaveClientTimer);
+  setCloudStatus("Cambios pendientes...", "var(--series-yellow)");
+  autoSaveClientTimer = setTimeout(commitActiveClientAutoSave, 900);
+}
+
+function flushPendingAutoSavesNow() {
+  if (autoSaveRoutineTimer) commitActiveRoutineAutoSave();
+  if (autoSaveClientTimer) commitActiveClientAutoSave();
+  if (typeof flushPendingPresencialNotes === "function") flushPendingPresencialNotes();
+  if (typeof saveToLocalStorage === "function") saveToLocalStorage(true);
+}
+
+loadCloudSyncQueue();
+
+window.addEventListener("online", () => {
+  if (cloudSyncQueue.length > 0) flushCloudSyncQueue();
+});
+
+window.addEventListener("pagehide", () => {
+  flushPendingAutoSavesNow();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    flushPendingAutoSavesNow();
+  } else if (cloudSyncQueue.length > 0) {
+    flushCloudSyncQueue();
+  }
+});
+
 async function syncFromGoogleSheet(showAlert) {
   if (!appState.sheetUrl || !currentSession || currentSession.role !== "coach" || !currentSession.coachPin) return;
+
+  flushPendingAutoSavesNow();
+  if (cloudSyncQueue.length > 0) {
+    const flushed = await flushCloudSyncQueue(currentSession.coachPin);
+    if (!flushed) {
+      if (showAlert) alert("Hay cambios locales pendientes de envío. Se sincronizarán al recuperar conexión sin perder tus modificaciones.");
+      return;
+    }
+  }
 
   setCloudStatus("Sincronizando...", "var(--accent)");
   try {
@@ -36,6 +277,11 @@ async function syncFromGoogleSheet(showAlert) {
     });
     const data = await res.json();
     if (data.status === "ok") {
+      if (cloudSyncQueue.length > 0) {
+        flushCloudSyncQueue(currentSession.coachPin);
+        return;
+      }
+
       appState.exercises = data.exercises || [];
       appState.routines = data.routines || [];
       appState.clients = data.clients || [];
@@ -45,17 +291,18 @@ async function syncFromGoogleSheet(showAlert) {
       if (typeof normalizarYDepurarRegistros === "function") normalizarYDepurarRegistros();
       if (appState.days.length === 0 && appState.routines.length > 0) {
         appState.days = JSON.parse(JSON.stringify(appState.routines[0].days));
+        appState.meta.activeRoutineId = appState.routines[0].id;
       }
 
-      saveToLocalStorage();
-      populateDropdowns();
+      saveToLocalStorage(true);
+      populateDropdowns(appState.meta.activeRoutineId || "");
       renderAll();
 
       const viewPres = document.getElementById("coach-presenciales-view");
       if (typeof renderPresencialesModule === "function" && viewPres && !viewPres.classList.contains("section-collapsed")) {
         renderPresencialesModule();
       }
-      setCloudStatus("Guardado en Excel", "var(--series-green)");
+      setCloudStatus("Todo guardado ✓", "var(--series-green)");
       if (showAlert) alert("Datos sincronizados correctamente con Google Sheets.");
     } else if (showAlert) {
       alert(data.message || "Error de autenticacion con Google Sheets.");
@@ -68,23 +315,7 @@ async function syncFromGoogleSheet(showAlert) {
 }
 
 async function sendToGoogleSheet(payload) {
-  saveToLocalStorage();
-  if (!appState.sheetUrl) return;
-  setCloudStatus("Guardando en Excel...", "var(--accent)");
-  try {
-    const res = await fetch(appState.sheetUrl, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(Object.assign({}, payload, { pin: currentSession?.coachPin || "" }))
-    });
-    const data = await res.json();
-    setCloudStatus(
-      data.status === "ok" ? "Guardado en Excel" : "Error de permisos",
-      data.status === "ok" ? "var(--series-green)" : "var(--series-red)"
-    );
-  } catch (e) {
-    setCloudStatus("Guardado local", "var(--series-yellow)");
-  }
+  return enqueueCloudSync(payload);
 }
 
 function populateDropdowns(selectedRoutineId = "") {
@@ -128,11 +359,13 @@ function loadSelectedClient() {
   if (matchingRoutine?.days?.length > 0) {
     appState.days = JSON.parse(JSON.stringify(matchingRoutine.days));
     appState.activeDayIndex = 0;
+    appState.meta.activeRoutineId = matchingRoutine.id;
     if (matchingRoutine.phase) appState.meta.nasmPhase = matchingRoutine.phase;
     if (matchingRoutine.split) appState.meta.splitType = matchingRoutine.split;
     if (matchingRoutine.goal) appState.meta.clientGoal = matchingRoutine.goal;
     populateDropdowns(matchingRoutine.id);
   } else {
+    appState.meta.activeRoutineId = "";
     populateDropdowns("");
   }
   if (typeof genConfig !== "undefined") {
@@ -172,6 +405,7 @@ function loadPresetRoutine() {
   appState.meta.clientGoal = r.goal || "";
   appState.days = JSON.parse(JSON.stringify(r.days || [createDefaultDay(1)]));
   appState.activeDayIndex = 0;
+  appState.meta.activeRoutineId = r.id;
   
   if (typeof genConfig !== "undefined") {
     genConfig.phase = appState.meta.nasmPhase;
@@ -213,7 +447,8 @@ async function deleteSelectedClient() {
   const id = document.getElementById("client-select").value;
   if (!id || !confirm("¿Eliminar este cliente del registro?")) return;
   appState.clients = appState.clients.filter(c => c.id !== id);
-  populateDropdowns();
+  if (appState.meta.clientId === id) appState.meta.clientId = "";
+  populateDropdowns(appState.meta.activeRoutineId || "");
   await sendToGoogleSheet({ action: "deleteClient", id });
 }
 
@@ -239,6 +474,7 @@ async function saveRoutineToCloud() {
   if (existing) Object.assign(existing, routineObj);
   else appState.routines.unshift(routineObj);
 
+  appState.meta.activeRoutineId = routineObj.id;
   populateDropdowns(routineObj.id);
   await sendToGoogleSheet({ action: "saveRoutine", routine: routineObj });
   alert(`Rutina "${routineObj.name}" guardada.`);
@@ -248,7 +484,8 @@ async function deleteSelectedRoutine() {
   const id = document.getElementById("preset-routine-select").value;
   if (!id || !confirm("¿Eliminar esta rutina?")) return;
   appState.routines = appState.routines.filter(r => r.id !== id);
-  populateDropdowns();
+  if (appState.meta.activeRoutineId === id) appState.meta.activeRoutineId = "";
+  populateDropdowns("");
   await sendToGoogleSheet({ action: "deleteRoutine", id });
 }
 
@@ -344,6 +581,7 @@ async function confirmExportRoutineToClient() {
   };
 
   appState.routines.unshift(newRoutineObj);
+  appState.meta.activeRoutineId = newRoutineObj.id;
   populateDropdowns(newRoutineObj.id);
   closeExportRoutineModal();
   renderAll();
