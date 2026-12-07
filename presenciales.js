@@ -14,6 +14,7 @@ const DIAS_SEMANA_NOMBRES = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves
 const MESES_CORTOS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
 const MESES_LARGOS = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
 const PAGOS_STORAGE_KEY = "planificador_presenciales_pagos_v1";
+const NOTAS_WSP_STORAGE_KEY = "planificador_presenciales_notas_wsp_v1";
 
 let presencialSyncQueue = [];
 let isProcessingPresencialQueue = false;
@@ -106,10 +107,11 @@ function normalizarYDepurarRegistros() {
     } else {
       huboCambios = true;
       const existente = mapaUnicos.get(clave);
-      if (reg.status === "SUSPENDIDA" && existente.status !== "SUSPENDIDA") {
-        existente.status = "SUSPENDIDA";
+      const prio = (st) => (st === "SUSPENDIDA" ? 3 : (st === "DADA" ? 2 : 1));
+      if (prio(reg.status) > prio(existente.status)) {
+        existente.status = reg.status;
         existente.reason = reg.reason || existente.reason;
-        existente.amount = 0;
+        existente.amount = reg.amount;
       } else if (reg.reason && !existente.reason) {
         existente.reason = reg.reason;
         existente.amount = reg.amount;
@@ -175,6 +177,36 @@ function toggleGroupMonthPaid(groupId, yearMonth) {
   renderPresencialesModule();
 }
 
+function getGroupMonthNote(groupId, yearMonth) {
+  const group = (appState.presencialesGrupos || []).find(g => g.id === groupId);
+  if (group?.schedule?.monthNotes && typeof group.schedule.monthNotes[yearMonth] === "string") {
+    return group.schedule.monthNotes[yearMonth];
+  }
+  try {
+    const map = JSON.parse(localStorage.getItem(NOTAS_WSP_STORAGE_KEY) || "{}");
+    return map[`${groupId}_${yearMonth}`] || "";
+  } catch (e) { return ""; }
+}
+
+function saveGroupMonthNote(groupId, yearMonth, textVal) {
+  const cleanText = String(textVal || "").trim();
+  try {
+    const map = JSON.parse(localStorage.getItem(NOTAS_WSP_STORAGE_KEY) || "{}");
+    map[`${groupId}_${yearMonth}`] = cleanText;
+    localStorage.setItem(NOTAS_WSP_STORAGE_KEY, JSON.stringify(map));
+  } catch (e) {}
+
+  const group = (appState.presencialesGrupos || []).find(g => g.id === groupId);
+  if (group) {
+    if (!group.schedule || typeof group.schedule !== "object") group.schedule = {};
+    if (!group.schedule.monthNotes || typeof group.schedule.monthNotes !== "object") group.schedule.monthNotes = {};
+    group.schedule.monthNotes[yearMonth] = cleanText;
+    group.updatedAt = new Date().toLocaleDateString();
+    saveToLocalStorage();
+    syncPresencialToSheet({ action: "savePresencialGroup", group });
+  }
+}
+
 function obtenerNombreDiaFecha(fechaISO) {
   const limpia = normalizarFechaISO(fechaISO);
   const partes = limpia ? limpia.split("-") : [];
@@ -233,7 +265,7 @@ function calcularMetricasMes(yearMonth) {
   const grupos = appState.presencialesGrupos || [];
   const registros = (appState.presencialesRegistros || []).filter(r => normalizarFechaISO(r.date).startsWith(yearMonth));
 
-  let totalGanado = 0, totalPerdido = 0, totalCobrado = 0, totalPendiente = 0, cantDadas = 0, cantSuspendidas = 0;
+  let totalGanado = 0, totalPerdido = 0, totalCobrado = 0, totalPendiente = 0, cantDadas = 0, cantSuspendidas = 0, cantPendientes = 0;
 
   const desgloseGrupos = grupos.map(g => {
     const regsGrupo = registros
@@ -242,6 +274,7 @@ function calcularMetricasMes(yearMonth) {
 
     const dadas = regsGrupo.filter(r => r.status === "DADA");
     const suspendidas = regsGrupo.filter(r => r.status === "SUSPENDIDA");
+    const pendientes = regsGrupo.filter(r => r.status !== "DADA" && r.status !== "SUSPENDIDA");
     const valorUnitario = Number(g.price) || 25000;
     const ganadoGrupo = dadas.reduce((acc, r) => acc + obtenerMontoRegistro(r, valorUnitario), 0);
     const perdidoGrupo = suspendidas.length * valorUnitario;
@@ -251,10 +284,11 @@ function calcularMetricasMes(yearMonth) {
     totalPerdido += perdidoGrupo;
     cantDadas += dadas.length;
     cantSuspendidas += suspendidas.length;
+    cantPendientes += pendientes.length;
     if (pagado) totalCobrado += ganadoGrupo;
     else totalPendiente += ganadoGrupo;
 
-    return { group: g, dadas, suspendidas, valorUnitario, subtotal: ganadoGrupo, perdido: perdidoGrupo, pagado };
+    return { group: g, dadas, suspendidas, pendientes, valorUnitario, subtotal: ganadoGrupo, perdido: perdidoGrupo, pagado };
   });
 
   const totalClases = cantDadas + cantSuspendidas;
@@ -267,6 +301,7 @@ function calcularMetricasMes(yearMonth) {
     totalPendiente,
     cantDadas,
     cantSuspendidas,
+    cantPendientes,
     totalClases,
     efectividadPct: totalClases > 0 ? Math.round((cantDadas / totalClases) * 100) : 0,
     desgloseGrupos
@@ -289,7 +324,7 @@ function renderPresencialesModule() {
         <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:0.78rem;">
           <span>${nombreMes}: <strong style="color:var(--series-green);">$${metricas.totalGanado.toLocaleString("es-AR")}</strong></span>
           <span style="color:var(--text-muted);">|</span>
-          <span>Dadas: <strong>${metricas.cantDadas}</strong> / Susp: <strong style="color:var(--series-red);">${metricas.cantSuspendidas}</strong></span>
+          <span>Dadas: <strong>${metricas.cantDadas}</strong> / Susp: <strong style="color:var(--series-red);">${metricas.cantSuspendidas}</strong>${metricas.cantPendientes > 0 ? ` / Sin marcar: <strong style="color:var(--series-yellow);">${metricas.cantPendientes}</strong>` : ""}</span>
         </div>
       </div>
       <div class="pres-nav-grid">
@@ -509,21 +544,25 @@ function renderAsistenciaView(container) {
             registrosMes.map(reg => {
               const diaMostrar = obtenerDiaLimpioRegistro(reg, currentGroup.scheduleText);
               const montoActual = obtenerMontoRegistro(reg, valorBase);
-              const esMitad = reg.status === "DADA" && montoActual === valorMitad && valorBase !== valorMitad;
+              const esPendiente = reg.status !== "DADA" && reg.status !== "SUSPENDIDA";
+              const esMitad = reg.status === "DADA" && montoActual === valorMitad && valorBase !== valorMitad && (!reg.reason || reg.reason === "1 persona");
+              const esDividida = reg.status === "DADA" && montoActual !== valorBase && !esMitad;
               return `
               <tr>
                 <td><strong>${escapeHtml(formatearFechaSinAnio(reg.date))}</strong></td>
                 <td><input type="text" class="input-full" value="${escapeHtml(diaMostrar)}" onchange="updateRecordField('${reg.id}', 'time', this.value)"></td>
                 <td>
                   <select class="input-full" onchange="handleEstadoClaseChange('${reg.id}', this.value)">
-                    <option value="DADA" ${reg.status === "DADA" && !esMitad ? "selected" : ""}>Clase Dada ($${valorBase.toLocaleString("es-AR")})</option>
+                    <option value="PENDIENTE" ${esPendiente ? "selected" : ""}>Sin marcar (Pendiente)</option>
+                    <option value="DADA" ${reg.status === "DADA" && !esMitad && !esDividida ? "selected" : ""}>Clase Dada ($${valorBase.toLocaleString("es-AR")})</option>
                     <option value="DADA_MITAD" ${esMitad ? "selected" : ""}>1 Persona / Mitad ($${valorMitad.toLocaleString("es-AR")})</option>
+                    <option value="DADA_DIVIDIDA" ${esDividida ? "selected" : ""}>${esDividida ? `Dividida ($${montoActual.toLocaleString("es-AR")})` : "Compartir / Dividir clase..."}</option>
                     <option value="SUSPENDIDA" ${reg.status === "SUSPENDIDA" ? "selected" : ""}>Suspendida ($0)</option>
                   </select>
                 </td>
                 <td><input type="text" class="input-full" id="reason_${reg.id}" value="${escapeHtml(reg.reason || "")}" placeholder="Motivo o nota..." onchange="updateRecordField('${reg.id}', 'reason', this.value)"></td>
                 <td style="text-align:center;">
-                  <input type="number" class="input-full" style="text-align:center; font-weight:700; color:${reg.status === "DADA" ? "var(--series-green)" : "var(--text-muted)"};" value="${montoActual}" ${reg.status === "SUSPENDIDA" ? "disabled" : ""} onchange="updateRecordAmount('${reg.id}', this.value)">
+                  <input type="number" class="input-full" style="text-align:center; font-weight:700; color:${reg.status === "DADA" ? "var(--series-green)" : "var(--text-muted)"};" value="${montoActual}" ${reg.status !== "DADA" ? "disabled" : ""} onchange="updateRecordAmount('${reg.id}', this.value)">
                 </td>
                 <td style="text-align:center;">
                   <button class="btn btn-danger" style="padding:4px 8px; font-size:0.75rem;" onclick="deletePresencialRecord('${reg.id}')">X</button>
@@ -579,10 +618,10 @@ function generarFechasMesAutomaticas(groupId, yearMonth, silent = false) {
           groupName: group.name,
           date: dateString,
           time: obtenerNombreDiaFecha(dateString),
-          status: "DADA",
+          status: "PENDIENTE",
           reason: "",
-          attendance: group.members || "Presente",
-          amount: Number(group.price) || 25000,
+          attendance: group.members || "",
+          amount: 0,
           updatedAt: new Date().toLocaleDateString()
         };
         appState.presencialesRegistros.push(rec);
@@ -659,9 +698,18 @@ function handleEstadoClaseChange(recordId, selectedOption) {
   const group = (appState.presencialesGrupos || []).find(g => g.id === rec.groupId);
   const valorClase = group ? (Number(group.price) || 25000) : 25000;
 
-  if (selectedOption === "SUSPENDIDA") {
+  if (selectedOption === "DADA_DIVIDIDA") {
+    openShareClassModal(recordId);
+    return;
+  }
+
+  if (selectedOption === "PENDIENTE") {
+    rec.status = "PENDIENTE";
+    rec.amount = 0;
+    rec.reason = "";
+  } else if (selectedOption === "SUSPENDIDA") {
     let motivo = document.getElementById(`reason_${recordId}`)?.value.trim() || rec.reason || "";
-    if (!motivo || motivo === "1 persona") {
+    if (!motivo || motivo === "1 persona" || /^compartida con /i.test(motivo)) {
       motivo = prompt("Motivo de suspensión (Obligatorio):", "") || "";
       if (!motivo.trim()) {
         alert("Debes ingresar un motivo.");
@@ -675,11 +723,11 @@ function handleEstadoClaseChange(recordId, selectedOption) {
   } else if (selectedOption === "DADA_MITAD") {
     rec.status = "DADA";
     rec.amount = Math.round(valorClase / 2);
-    if (!rec.reason) rec.reason = "1 persona";
+    rec.reason = "1 persona";
   } else {
     rec.status = "DADA";
     rec.amount = valorClase;
-    if (rec.reason === "1 persona") rec.reason = "";
+    if (rec.reason === "1 persona" || /^compartida con |^clase dividida/i.test(rec.reason || "")) rec.reason = "";
   }
 
   rec.date = normalizarFechaISO(rec.date);
@@ -769,9 +817,16 @@ function renderLiquidacionView(container) {
           <div style="font-size:0.79rem; color:var(--text-main); line-height:1.5;">
             <div><strong>Dadas (${item.dadas.length}):</strong> ${item.dadas.length > 0 ? item.dadas.map(d => {
               const montoD = obtenerMontoRegistro(d, item.valorUnitario);
-              return `${formatearFechaSinAnio(d.date)} (${obtenerNombreDiaFecha(d.date)})${montoD !== item.valorUnitario ? ` [$${montoD.toLocaleString("es-AR")}]` : ""}`;
+              const notaD = d.reason ? ` (${escapeHtml(d.reason)})` : "";
+              return `${formatearFechaSinAnio(d.date)} (${obtenerNombreDiaFecha(d.date)})${montoD !== item.valorUnitario ? ` [$${montoD.toLocaleString("es-AR")}]` : ""}${notaD}`;
             }).join(", ") : "Ninguna"}</div>
-            <div><strong>Suspendidas (${item.suspendidas.length}):</strong> ${item.suspendidas.length > 0 ? item.suspendidas.map(s => `${formatearFechaSinAnio(s.date)} (${s.reason || "Sin motivo"})`).join(", ") : "Ninguna"}</div>
+            <div><strong>Suspendidas (${item.suspendidas.length}):</strong> ${item.suspendidas.length > 0 ? item.suspendidas.map(s => `${formatearFechaSinAnio(s.date)} (${escapeHtml(s.reason || "Sin motivo")})`).join(", ") : "Ninguna"}</div>
+            ${item.pendientes.length > 0 ? `<div style="font-size:0.74rem; color:var(--series-yellow); margin-top:2px;">Sin marcar (${item.pendientes.length}): no se incluyen en el WhatsApp</div>` : ""}
+          </div>
+
+          <div style="margin-top:8px;">
+            <label style="display:block; font-size:0.72rem; color:var(--text-muted); margin-bottom:4px;">Nota para WhatsApp (${nombreMes} — opcional):</label>
+            <textarea rows="2" class="input-full" style="resize:vertical; font-size:0.78rem; padding:6px 8px;" placeholder="Ej: Alias para transferir, aviso de feriado, aclaración..." onchange="saveGroupMonthNote('${item.group.id}', '${currentMonth}', this.value)">${escapeHtml(getGroupMonthNote(item.group.id, currentMonth))}</textarea>
           </div>
         </div>
       `).join("")}
@@ -923,19 +978,26 @@ function enviarResumenWhatsApp(groupId, yearMonth) {
 
   const dadas = registros.filter(r => r.status === "DADA");
   const suspendidas = registros.filter(r => r.status === "SUSPENDIDA");
+
+  if (dadas.length === 0 && suspendidas.length === 0) {
+    return alert("No hay clases dadas ni suspendidas marcadas en este mes para enviar.");
+  }
+
   const valorUnitario = Number(group.price) || 25000;
   const subtotal = dadas.reduce((acc, r) => acc + obtenerMontoRegistro(r, valorUnitario), 0);
   const tieneVariables = dadas.some(d => obtenerMontoRegistro(d, valorUnitario) !== valorUnitario);
+  const notaMes = getGroupMonthNote(group.id, yearMonth);
 
-  let mensaje = `Paso las clases del mes de ${obtenerNombreMes(yearMonth)}:\n\n*Clases dadas (${dadas.length}):*\n`;
+  let mensaje = `Paso las clases del mes de ${obtenerNombreMes(yearMonth)}:`;
+
   if (dadas.length > 0) {
+    mensaje += `\n\n*Clases dadas (${dadas.length}):*\n`;
     dadas.forEach(d => {
       const montoDia = obtenerMontoRegistro(d, valorUnitario);
-      const extra = tieneVariables ? ` - $${montoDia.toLocaleString("es-AR")}${d.reason ? ` (${d.reason})` : ""}` : "";
+      const notaClase = d.reason ? ` (${d.reason})` : "";
+      const extra = tieneVariables ? ` - $${montoDia.toLocaleString("es-AR")}${notaClase}` : notaClase;
       mensaje += `• ${formatearFechaSinAnio(d.date)} (${obtenerNombreDiaFecha(d.date)})${extra}\n`;
     });
-  } else {
-    mensaje += `• Sin clases registradas\n`;
   }
 
   if (suspendidas.length > 0) {
@@ -945,8 +1007,14 @@ function enviarResumenWhatsApp(groupId, yearMonth) {
     });
   }
 
-  if (!tieneVariables) mensaje += `\n*Valor por clase:* $${valorUnitario.toLocaleString("es-AR")}`;
-  mensaje += `\n*Total a abonar (${dadas.length} clases dadas):* $${subtotal.toLocaleString("es-AR")}`;
+  if (dadas.length > 0) {
+    if (!tieneVariables) mensaje += `\n*Valor por clase:* $${valorUnitario.toLocaleString("es-AR")}`;
+    mensaje += `\n*Total a abonar (${dadas.length} clases dadas):* $${subtotal.toLocaleString("es-AR")}`;
+  }
+
+  if (notaMes) {
+    mensaje += `\n\n*Nota:* ${notaMes}`;
+  }
 
   const phoneClean = String(group.phone || "").replace(/\D/g, "");
   window.open(
@@ -958,7 +1026,7 @@ function enviarResumenWhatsApp(groupId, yearMonth) {
 }
 
 // ============================================================================
-// AGENDA SEMANAL RÁPIDA (TODOS LOS GRUPOS - 1 TOQUE)
+// AGENDA SEMANAL RÁPIDA + MODAL DIVIDIR / COMPARTIR CLASE
 // ============================================================================
 function injectPresencialWeeklyStyles() {
   if (document.getElementById("pres-weekly-styles")) return;
@@ -970,15 +1038,21 @@ function injectPresencialWeeklyStyles() {
     .wk-day-card.is-today { border-color:var(--accent); box-shadow:0 0 0 1px rgba(56,189,248,0.25); }
     .wk-day-header { display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:rgba(255,255,255,0.03); border-bottom:1px solid var(--border); font-size:0.82rem; font-weight:700; }
     .wk-day-card.is-today .wk-day-header { background:rgba(56,189,248,0.12); color:var(--accent); }
-    .wk-class-row { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border-bottom:1px solid rgba(255,255,255,0.05); flex-wrap:wrap; }
+    .wk-class-row { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border-bottom:1px solid rgba(255,255,255,0.05); flex-wrap:wrap; border-left:3px solid transparent; }
     .wk-class-row:last-child { border-bottom:none; }
-    .wk-class-row.is-susp { background:rgba(239,68,68,0.08); }
+    .wk-class-row.is-pend { border-left-color:rgba(148,163,184,0.45); }
+    .wk-class-row.is-dada { border-left-color:var(--series-green); background:rgba(34,197,94,0.05); }
+    .wk-class-row.is-div  { border-left-color:var(--series-yellow); background:rgba(234,179,8,0.06); }
+    .wk-class-row.is-susp { border-left-color:var(--series-red); background:rgba(239,68,68,0.08); }
     .wk-class-info { display:flex; flex-direction:column; gap:2px; min-width:150px; flex:1; }
-    .wk-class-actions { display:flex; gap:5px; flex-wrap:wrap; }
+    .wk-class-actions { display:flex; gap:5px; flex-wrap:wrap; align-items:center; }
     .wk-pill-btn { padding:6px 10px; border-radius:6px; border:1px solid var(--border); background:var(--bg-card); color:var(--text-muted); font-size:0.75rem; font-weight:700; cursor:pointer; }
     .wk-pill-btn.active-dada { background:var(--series-green); color:#0b1220; border-color:var(--series-green); }
     .wk-pill-btn.active-mitad { background:var(--series-yellow); color:#0b1220; border-color:var(--series-yellow); }
     .wk-pill-btn.active-susp { background:var(--series-red); color:#ffffff; border-color:var(--series-red); }
+    .wk-reset-btn { padding:6px 8px; border-radius:6px; border:1px solid var(--border); background:transparent; color:var(--text-muted); font-size:0.75rem; cursor:pointer; }
+    .share-modal-overlay { position:fixed; inset:0; background:rgba(9,13,22,0.82); z-index:9600; display:flex; align-items:center; justify-content:center; padding:14px; }
+    .share-modal-card { width:100%; max-width:440px; background:var(--bg-card); border:1px solid var(--border); border-radius:10px; padding:16px; color:var(--text-main); box-shadow:0 12px 32px rgba(0,0,0,0.45); }
   `;
   document.head.appendChild(st);
 }
@@ -1056,8 +1130,12 @@ function setQuickClassStatus(recordId, targetStatus) {
   const group = (appState.presencialesGrupos || []).find(g => g.id === rec.groupId);
   const valorBase = group ? (Number(group.price) || 25000) : 25000;
 
-  if (targetStatus === "SUSPENDIDA") {
-    const sugerido = (rec.reason && rec.reason !== "1 persona") ? rec.reason : "";
+  if (targetStatus === "PENDIENTE") {
+    rec.status = "PENDIENTE";
+    rec.amount = 0;
+    rec.reason = "";
+  } else if (targetStatus === "SUSPENDIDA") {
+    const sugerido = (rec.reason && rec.reason !== "1 persona" && !/^compartida con /i.test(rec.reason)) ? rec.reason : "";
     const motivo = prompt(`Motivo de suspensión (${group ? group.name : rec.groupName} - ${formatearFechaSinAnio(rec.date)}):`, sugerido);
     if (motivo === null) return;
     if (!motivo.trim()) return alert("Ingresá un motivo para suspender la clase.");
@@ -1071,7 +1149,7 @@ function setQuickClassStatus(recordId, targetStatus) {
   } else {
     rec.status = "DADA";
     rec.amount = valorBase;
-    rec.reason = "";
+    if (rec.reason === "1 persona" || /^compartida con |^clase dividida/i.test(rec.reason || "")) rec.reason = "";
   }
 
   rec.date = normalizarFechaISO(rec.date);
@@ -1079,6 +1157,198 @@ function setQuickClassStatus(recordId, targetStatus) {
   rec.updatedAt = new Date().toLocaleDateString();
   saveToLocalStorage();
   syncPresencialToSheet({ action: "savePresencialRecord", record: rec });
+  renderPresencialesModule();
+}
+
+function closeShareClassModal() {
+  const existing = document.getElementById("pres-share-modal");
+  if (existing) existing.remove();
+}
+
+function updateShareModalCalc(valorBase) {
+  const partsEl = document.getElementById("share-parts-input");
+  const amtEl = document.getElementById("share-amount-input");
+  const hintEl = document.getElementById("share-calc-hint");
+  if (!partsEl || !amtEl) return;
+  const parts = Math.max(2, parseInt(partsEl.value, 10) || 2);
+  const splitVal = Math.round(valorBase / parts);
+  amtEl.value = splitVal;
+  if (hintEl) hintEl.textContent = `$${valorBase.toLocaleString("es-AR")} ÷ ${parts} = $${splitVal.toLocaleString("es-AR")} por persona`;
+}
+
+function onShareGuestSelectChange() {
+  const sel = document.getElementById("share-guest-select");
+  const newWrap = document.getElementById("share-new-guest-wrap");
+  if (!sel || !newWrap) return;
+  newWrap.style.display = sel.value === "__NEW__" ? "block" : "none";
+}
+
+function openShareClassModal(recordId) {
+  closeShareClassModal();
+  const rec = (appState.presencialesRegistros || []).find(r => r.id === recordId);
+  if (!rec) return;
+
+  const group = (appState.presencialesGrupos || []).find(g => g.id === rec.groupId);
+  const valorBase = group ? (Number(group.price) || 25000) : 25000;
+  const valorMitad = Math.round(valorBase / 2);
+  const otrosGrupos = (appState.presencialesGrupos || []).filter(g => g.id !== rec.groupId && g.status !== "BAJA");
+
+  const overlay = document.createElement("div");
+  overlay.id = "pres-share-modal";
+  overlay.className = "share-modal-overlay no-print";
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) {
+      closeShareClassModal();
+      renderPresencialesModule();
+    }
+  });
+
+  overlay.innerHTML = `
+    <div class="share-modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="font-size:0.9rem; color:var(--accent); text-transform:uppercase; margin:0;">Dividir / Compartir Clase</h3>
+        <button type="button" class="btn" style="padding:3px 8px;" onclick="closeShareClassModal(); renderPresencialesModule();">X</button>
+      </div>
+      <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:12px;">
+        <strong>${escapeHtml(group ? group.name : rec.groupName)}</strong> • ${formatearFechaSinAnio(rec.date)} (${obtenerNombreDiaFecha(rec.date)}) • Base: $${valorBase.toLocaleString("es-AR")}
+      </div>
+
+      <button type="button" class="btn btn-warning" style="width:100%; justify-content:center; margin-bottom:12px; font-weight:700;" onclick="closeShareClassModal(); setQuickClassStatus('${rec.id}', 'DADA_MITAD');">
+        1 Persona / Mitad ($${valorMitad.toLocaleString("es-AR")})
+      </button>
+
+      <div style="border-top:1px solid var(--border); padding-top:10px;">
+        <div style="font-size:0.76rem; font-weight:700; color:var(--accent); margin-bottom:8px; text-transform:uppercase;">Se suma otra persona y dividen la clase</div>
+
+        <div style="display:flex; gap:6px; align-items:center; margin-bottom:8px; flex-wrap:wrap;">
+          <span style="font-size:0.75rem; color:var(--text-muted);">Dividir entre:</span>
+          <button type="button" class="btn" style="padding:4px 10px; font-size:0.75rem;" onclick="document.getElementById('share-parts-input').value=2; updateShareModalCalc(${valorBase});">2</button>
+          <button type="button" class="btn" style="padding:4px 10px; font-size:0.75rem;" onclick="document.getElementById('share-parts-input').value=3; updateShareModalCalc(${valorBase});">3</button>
+          <button type="button" class="btn" style="padding:4px 10px; font-size:0.75rem;" onclick="document.getElementById('share-parts-input').value=4; updateShareModalCalc(${valorBase});">4</button>
+          <input type="number" id="share-parts-input" min="2" max="10" value="2" style="width:60px; padding:4px 6px; text-align:center;" oninput="updateShareModalCalc(${valorBase})">
+        </div>
+
+        <div class="form-group" style="margin-bottom:8px;">
+          <label>Monto para esta persona ($)</label>
+          <input type="number" id="share-amount-input" class="input-full" value="${valorMitad}">
+          <span id="share-calc-hint" style="font-size:0.72rem; color:var(--text-muted);">$${valorBase.toLocaleString("es-AR")} ÷ 2 = $${valorMitad.toLocaleString("es-AR")} por persona</span>
+        </div>
+
+        <div class="form-group" style="margin-bottom:8px;">
+          <label>¿Quién se suma? (Opcional)</label>
+          <select id="share-guest-select" class="input-full" onchange="onShareGuestSelectChange()">
+            <option value="__NEW__">-- Escribir nombre de nueva persona --</option>
+            ${otrosGrupos.map(g => `<option value="${g.id}">${escapeHtml(g.name)}</option>`).join("")}
+          </select>
+        </div>
+
+        <div class="form-group" id="share-new-guest-wrap" style="margin-bottom:8px;">
+          <label>Nombre de quien se suma</label>
+          <input type="text" id="share-new-guest-name" class="input-full" placeholder="Ej: Pedro">
+        </div>
+
+        <label style="display:flex; align-items:center; gap:8px; font-size:0.76rem; cursor:pointer; margin-bottom:12px;">
+          <input type="checkbox" id="share-create-guest-record" checked>
+          <span>Registrar también su parte ($ monto) a esa persona en esta fecha (para Finanzas y WhatsApp)</span>
+        </label>
+
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" class="btn" onclick="closeShareClassModal(); renderPresencialesModule();">Cancelar</button>
+          <button type="button" class="btn btn-success" onclick="confirmShareClassModal('${rec.id}')">Confirmar División</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+}
+
+function confirmShareClassModal(recordId) {
+  const rec = (appState.presencialesRegistros || []).find(r => r.id === recordId);
+  if (!rec) return closeShareClassModal();
+
+  const group = (appState.presencialesGrupos || []).find(g => g.id === rec.groupId);
+  const valorBase = group ? (Number(group.price) || 25000) : 25000;
+  const parts = Math.max(2, parseInt(document.getElementById("share-parts-input")?.value, 10) || 2);
+  const monto = Math.round(parseFloat(document.getElementById("share-amount-input")?.value) || 0);
+  if (monto <= 0) return alert("Ingresá un monto válido mayor a 0.");
+
+  const guestSelVal = document.getElementById("share-guest-select")?.value || "__NEW__";
+  const newGuestName = (document.getElementById("share-new-guest-name")?.value || "").trim();
+  const createGuestRec = Boolean(document.getElementById("share-create-guest-record")?.checked);
+
+  let targetGuestGroup = null;
+  let guestDisplayName = "";
+
+  if (guestSelVal !== "__NEW__") {
+    targetGuestGroup = (appState.presencialesGrupos || []).find(g => g.id === guestSelVal) || null;
+    guestDisplayName = targetGuestGroup ? targetGuestGroup.name : "";
+  } else if (newGuestName) {
+    guestDisplayName = newGuestName;
+    if (createGuestRec) {
+      targetGuestGroup = (appState.presencialesGrupos || []).find(
+        g => String(g.name || "").trim().toLowerCase() === newGuestName.toLowerCase()
+      ) || null;
+      if (!targetGuestGroup) {
+        targetGuestGroup = {
+          id: "pgrp_" + Date.now(),
+          name: newGuestName,
+          members: newGuestName,
+          scheduleText: "Compartida / Puntual",
+          price: valorBase,
+          phone: "",
+          status: "ACTIVO",
+          updatedAt: new Date().toLocaleDateString(),
+          schedule: {}
+        };
+        if (!appState.presencialesGrupos) appState.presencialesGrupos = [];
+        appState.presencialesGrupos.push(targetGuestGroup);
+        syncPresencialToSheet({ action: "savePresencialGroup", group: targetGuestGroup });
+      }
+    }
+  }
+
+  rec.status = "DADA";
+  rec.amount = monto;
+  rec.reason = guestDisplayName ? `Compartida con ${guestDisplayName} (÷${parts})` : `Clase dividida (÷${parts})`;
+  rec.date = normalizarFechaISO(rec.date);
+  rec.time = obtenerDiaLimpioRegistro(rec, group ? group.scheduleText : "");
+  rec.updatedAt = new Date().toLocaleDateString();
+  syncPresencialToSheet({ action: "savePresencialRecord", record: rec });
+
+  if (createGuestRec && targetGuestGroup && targetGuestGroup.id !== rec.groupId) {
+    if (!appState.presencialesRegistros) appState.presencialesRegistros = [];
+    const existingGuestRec = appState.presencialesRegistros.find(
+      r => r.groupId === targetGuestGroup.id && normalizarFechaISO(r.date) === rec.date
+    );
+    const guestNote = `Compartida con ${group ? group.name : rec.groupName} (÷${parts})`;
+
+    if (existingGuestRec) {
+      existingGuestRec.status = "DADA";
+      existingGuestRec.amount = monto;
+      existingGuestRec.reason = guestNote;
+      existingGuestRec.updatedAt = new Date().toLocaleDateString();
+      syncPresencialToSheet({ action: "savePresencialRecord", record: existingGuestRec });
+    } else {
+      const newGuestRec = {
+        id: construirIdRegistro(targetGuestGroup.id, rec.date),
+        groupId: targetGuestGroup.id,
+        groupName: targetGuestGroup.name,
+        date: rec.date,
+        time: obtenerNombreDiaFecha(rec.date),
+        status: "DADA",
+        reason: guestNote,
+        attendance: targetGuestGroup.members || targetGuestGroup.name,
+        amount: monto,
+        updatedAt: new Date().toLocaleDateString()
+      };
+      appState.presencialesRegistros.push(newGuestRec);
+      syncPresencialToSheet({ action: "savePresencialRecord", record: newGuestRec });
+    }
+  }
+
+  saveToLocalStorage();
+  closeShareClassModal();
   renderPresencialesModule();
 }
 
@@ -1101,6 +1371,7 @@ function renderSemanaView(container) {
 
   const dadasSem = regsSemana.filter(r => r.status === "DADA").length;
   const suspSem = regsSemana.filter(r => r.status === "SUSPENDIDA").length;
+  const pendSem = regsSemana.filter(r => r.status !== "DADA" && r.status !== "SUSPENDIDA").length;
 
   const dayCardsHtml = weekDays.map(day => {
     const regsDia = regsSemana
@@ -1124,30 +1395,38 @@ function renderSemanaView(container) {
           : regsDia.map(reg => {
               const g = gruposMap.get(reg.groupId);
               const valorBase = g ? (Number(g.price) || 25000) : 25000;
-              const valorMitad = Math.round(valorBase / 2);
               const montoActual = obtenerMontoRegistro(reg, valorBase);
-              const esMitad = reg.status === "DADA" && montoActual === valorMitad && valorBase !== valorMitad;
-              const esDadaFull = reg.status === "DADA" && !esMitad;
+              const esPendiente = reg.status !== "DADA" && reg.status !== "SUSPENDIDA";
+              const esDividida = reg.status === "DADA" && montoActual !== valorBase;
+              const esDadaFull = reg.status === "DADA" && !esDividida;
               const esSusp = reg.status === "SUSPENDIDA";
               const horaTxt = extractTimeLabel(g?.scheduleText);
+              const rowClass = esSusp ? "is-susp" : (esDividida ? "is-div" : (esDadaFull ? "is-dada" : "is-pend"));
+
+              let subTxt = "Pendiente — Sin marcar";
+              let subColor = "var(--text-muted)";
+              if (esSusp) {
+                subTxt = `Suspendida: ${escapeHtml(reg.reason || "Sin motivo")}`;
+                subColor = "var(--series-red)";
+              } else if (esDadaFull || esDividida) {
+                subTxt = `$${montoActual.toLocaleString("es-AR")}${reg.reason ? " • " + escapeHtml(reg.reason) : ""}`;
+                subColor = esDividida ? "var(--series-yellow)" : "var(--series-green)";
+              }
 
               return `
-                <div class="wk-class-row ${esSusp ? "is-susp" : ""}">
+                <div class="wk-class-row ${rowClass}">
                   <div class="wk-class-info">
                     <div style="font-weight:700; font-size:0.86rem; color:var(--text-main);">
                       ${escapeHtml(g ? g.name : reg.groupName)}
                       ${horaTxt ? `<span style="font-size:0.74rem; color:var(--accent); font-weight:600; margin-left:4px;">${horaTxt}</span>` : ""}
                     </div>
-                    <div style="font-size:0.74rem; color:${esSusp ? "var(--series-red)" : "var(--text-muted)"};">
-                      ${esSusp
-                        ? `Suspendida: ${escapeHtml(reg.reason || "Sin motivo")}`
-                        : `$${montoActual.toLocaleString("es-AR")}${reg.reason ? " • " + escapeHtml(reg.reason) : ""}`}
-                    </div>
+                    <div style="font-size:0.74rem; color:${subColor};">${subTxt}</div>
                   </div>
                   <div class="wk-class-actions">
                     <button type="button" class="wk-pill-btn ${esDadaFull ? "active-dada" : ""}" onclick="setQuickClassStatus('${reg.id}', 'DADA')">Dada</button>
-                    <button type="button" class="wk-pill-btn ${esMitad ? "active-mitad" : ""}" onclick="setQuickClassStatus('${reg.id}', 'DADA_MITAD')">Mitad</button>
+                    <button type="button" class="wk-pill-btn ${esDividida ? "active-mitad" : ""}" onclick="openShareClassModal('${reg.id}')">Dividir</button>
                     <button type="button" class="wk-pill-btn ${esSusp ? "active-susp" : ""}" onclick="setQuickClassStatus('${reg.id}', 'SUSPENDIDA')">Suspender</button>
+                    ${!esPendiente ? `<button type="button" class="wk-reset-btn" title="Volver a Sin marcar" onclick="setQuickClassStatus('${reg.id}', 'PENDIENTE')">↺</button>` : ""}
                   </div>
                 </div>`;
             }).join("")}
@@ -1167,7 +1446,7 @@ function renderSemanaView(container) {
       </div>
 
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px; font-size:0.77rem;">
-        <span style="color:var(--text-muted);">Semana: <strong style="color:var(--series-green);">${dadasSem} dadas</strong> • <strong style="color:var(--series-red);">${suspSem} susp.</strong></span>
+        <span style="color:var(--text-muted);">Semana: <strong style="color:var(--series-green);">${dadasSem} dadas</strong> • <strong style="color:var(--series-red);">${suspSem} susp.</strong> • <strong style="color:var(--series-yellow);">${pendSem} sin marcar</strong></span>
         <button class="btn btn-success" style="padding:5px 10px; font-size:0.74rem;" onclick="generarMesTodosLosGrupos()">+ Generar Mes (Todos)</button>
       </div>
 
